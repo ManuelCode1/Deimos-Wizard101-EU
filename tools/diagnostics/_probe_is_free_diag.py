@@ -1,7 +1,9 @@
 import asyncio
+import os
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from wizwalker import Client
 from wizwalker.utils import get_all_wizard_handles, override_wiz_install_location

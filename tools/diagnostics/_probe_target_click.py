@@ -7,7 +7,7 @@ from wizwalker import Client
 from wizwalker.utils import get_all_wizard_handles, override_wiz_install_location
 from wizwalker.extensions.wizsprinter import SprintyCombat
 
-sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__)))))
 from src.config_combat import StrCombatConfigProvider, default_config
 
 
