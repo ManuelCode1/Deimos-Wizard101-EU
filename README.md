@@ -1,3 +1,6 @@
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/ManuelCode1/Deimos-Wizard101-EU)](https://github.com/ManuelCode1/Deimos-Wizard101-EU/releases/latest)
+
 🇮🇹 [Italiano](#italiano) | 🇬🇧 [English](#english)
 
 ## Fork notice / Nota sul fork
@@ -9,6 +12,20 @@ by Slackaduts and contributors, licensed under GPLv3. Original project:
 As required by the GPLv3 license this is distributed under: this is a
 modified version of the original program, and remains licensed under
 GPLv3 — see `LICENSE`.
+
+### ⚠️ Disclaimer / Avviso
+
+**IT**: Questo è uno strumento di automazione/exploit per Wizard101. Usarlo
+viola i Termini di Servizio di KingsIsle e può portare a sanzioni
+sull'account (fino al ban), a discrezione di KingsIsle. Non è affiliato
+né approvato da KingsIsle Entertainment. Usalo consapevolmente e a tuo
+rischio — consigliato solo su account secondari/di prova.
+
+**EN**: This is an automation/exploit tool for Wizard101. Using it
+violates KingsIsle's Terms of Service and can result in account
+sanctions (up to a ban), at KingsIsle's discretion. Not affiliated with
+or endorsed by KingsIsle Entertainment. Use knowingly and at your own
+risk — recommended only on secondary/test accounts.
 
 ---
 
@@ -29,6 +46,31 @@ applicazione per errori normali/recuperabili. Resoconto tecnico completo
 con gli offset esatti in `SESSION_NOTES_2026-08-12.md`.
 
 ## Guida rapida (metodo testato e funzionante)
+
+### Setup da zero (prima installazione)
+
+Questo progetto usa [`uv`](https://docs.astral.sh/uv/) per gestire le
+dipendenze (incluse le 3 librerie locali in `libs/`: `wizwalker`,
+`wizsprinter`, `wizlaunch`). La cartella `.venv` NON è inclusa nella
+repo (va creata al primo avvio).
+
+1. Installa `uv` se non ce l'hai già (istruzioni sul
+   [sito ufficiale](https://docs.astral.sh/uv/getting-started/installation/)).
+2. Clona questa repo.
+3. Nella cartella del progetto, esegui:
+   ```
+   uv sync
+   ```
+   Questo crea `.venv` e installa tutte le dipendenze, incluse le
+   librerie locali in modalità editable.
+4. Nota: `wizlaunch` (funzionalità multi-account "vault") è scritto in
+   Rust e richiede una toolchain Rust/MSVC funzionante per compilare
+   correttamente — se non ce l'hai, quella specifica funzionalità resta
+   disabilitata ma tutto il resto (auto quest, auto combat, ecc.)
+   funziona comunque normalmente su singolo account.
+
+Dopo il primo setup, usa `start.bat` per gli avvii successivi (vedi
+sotto).
 
 ### Come avviare
 
@@ -130,6 +172,31 @@ recoverable errors. Full technical writeup with exact offsets in
 `SESSION_NOTES_2026-08-12.md`.
 
 ## Quick start (tested, working method)
+
+### Fresh setup (first install)
+
+This project uses [`uv`](https://docs.astral.sh/uv/) to manage
+dependencies (including the 3 local libraries under `libs/`:
+`wizwalker`, `wizsprinter`, `wizlaunch`). The `.venv` folder is NOT
+included in the repo (it's created on first setup).
+
+1. Install `uv` if you don't have it (see the
+   [official docs](https://docs.astral.sh/uv/getting-started/installation/)).
+2. Clone this repo.
+3. From the project folder, run:
+   ```
+   uv sync
+   ```
+   This creates `.venv` and installs everything, including the local
+   libraries in editable mode.
+4. Note: `wizlaunch` (multi-account "vault" feature) is written in Rust
+   and needs a working Rust/MSVC toolchain to build correctly — if you
+   don't have one, that specific feature stays disabled, but everything
+   else (auto quest, auto combat, etc.) still works fine on a single
+   account.
+
+After the first setup, use `start.bat` for subsequent launches (see
+below).
 
 ### How to launch
 
