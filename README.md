@@ -150,6 +150,15 @@ turno (`carta[any<enchant>] @ bersaglio`). Documentazione completa in
 - Ci sono funzionalità più avanzate nella GUI (bot creator, flythrough
   creator) documentate nel [wiki originale](https://github.com/Deimos-Wizard101/Deimos-Wizard101/wiki).
 
+### Altri documenti utili
+- `tools/diagnostics/diagnose.py` — controllo rapido di tutti gli hook
+  principali, utile soprattutto dopo una nuova patch KingsIsle.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — come contribuire e la
+  metodologia usata per correggere pattern/offset rotti.
+- [`ROADMAP.md`](ROADMAP.md) — problemi noti ancora aperti.
+- [`SESSION_NOTES_2026-08-12.md`](SESSION_NOTES_2026-08-12.md) —
+  resoconto tecnico completo di ogni fix.
+
 ---
 
 # English
@@ -271,3 +280,12 @@ turn (`card[any<enchant>] @ target`). Full docs in
   possible to cover every single quest/edge case.
 - There are more advanced GUI features (bot creator, flythrough creator)
   documented in the [original wiki](https://github.com/Deimos-Wizard101/Deimos-Wizard101/wiki).
+
+### Other useful docs
+- `tools/diagnostics/diagnose.py` — quick health check of all core
+  hooks, especially useful right after a new KingsIsle patch.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute and the
+  methodology used to fix broken patterns/offsets.
+- [`ROADMAP.md`](ROADMAP.md) — known open issues.
+- [`SESSION_NOTES_2026-08-12.md`](SESSION_NOTES_2026-08-12.md) — full
+  technical writeup of every fix.
