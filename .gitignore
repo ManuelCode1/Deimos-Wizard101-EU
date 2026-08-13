@@ -1,0 +1,31 @@
+__pycache__/
+*.pyc
+logs/
+Deimos-Testconfig.ini
+.venv/
+venv/
+*.exe
+testbot.txt
+*.spec
+!Deimos.spec
+build/
+dist/
+*.env
+.secret/
+.secrets/
+*.lock
+!uv.lock
+
+Deimos.exe_extracted/
+
+# Local analysis notes, not for publication
+BOT_SECURITY_ANALYSIS.md
+CRITICAL_SECURITY_REVIEW.md
+FINAL_SECURITY_VERDICT.md
+WIZARD101_ARCHITECTURE_DIAGRAM.md
+WIZARD101_DEVELOPMENT_GUIDE.md
+WIZARD101_SECURITY_KNOWLEDGE_BASE.md
+
+# Rust build artifacts (libs/wizlaunch)
+target/
+Cargo.lock

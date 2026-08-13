@@ -1,0 +1,21 @@
+name: Syntax check
+
+# Just a fast sanity check that every .py file at least parses -
+# no dependencies to install (this project needs Windows + pywin32 +
+# the actual game to run for real), so it can't do a full import/run
+# test. Catches obvious typos/broken syntax on every push and PR.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  py-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile-check every Python file
+        run: python -m compileall -q .
