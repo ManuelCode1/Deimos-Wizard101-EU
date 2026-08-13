@@ -51,26 +51,22 @@ con gli offset esatti in `SESSION_NOTES_2026-08-12.md`.
 
 Questo progetto usa [`uv`](https://docs.astral.sh/uv/) per gestire le
 dipendenze (incluse le 3 librerie locali in `libs/`: `wizwalker`,
-`wizsprinter`, `wizlaunch`). La cartella `.venv` NON è inclusa nella
-repo (va creata al primo avvio).
+`wizsprinter`, `wizlaunch`).
 
 1. Installa `uv` se non ce l'hai già (istruzioni sul
-   [sito ufficiale](https://docs.astral.sh/uv/getting-started/installation/)).
+   [sito ufficiale](https://docs.astral.sh/uv/getting-started/installation/)) —
+   è l'unico passaggio manuale richiesto.
 2. Clona questa repo.
-3. Nella cartella del progetto, esegui:
-   ```
-   uv sync
-   ```
-   Questo crea `.venv` e installa tutte le dipendenze, incluse le
-   librerie locali in modalità editable.
-4. Nota: `wizlaunch` (funzionalità multi-account "vault") è scritto in
-   Rust e richiede una toolchain Rust/MSVC funzionante per compilare
-   correttamente — se non ce l'hai, quella specifica funzionalità resta
-   disabilitata ma tutto il resto (auto quest, auto combat, ecc.)
-   funziona comunque normalmente su singolo account.
+3. Fai doppio click su **`start.bat`**: se `.venv` non esiste ancora, lo
+   crea da solo (esegue `uv sync` automaticamente) e poi avvia Deimos.
+   Al primo avvio la creazione dell'ambiente richiede qualche minuto —
+   è normale.
 
-Dopo il primo setup, usa `start.bat` per gli avvii successivi (vedi
-sotto).
+Nota: `wizlaunch` (funzionalità multi-account "vault") è scritto in
+Rust e richiede una toolchain Rust/MSVC funzionante per compilare
+correttamente — se non ce l'hai, quella specifica funzionalità resta
+disabilitata ma tutto il resto (auto quest, auto combat, ecc.) funziona
+comunque normalmente su singolo account.
 
 ### Come avviare
 
@@ -177,26 +173,22 @@ recoverable errors. Full technical writeup with exact offsets in
 
 This project uses [`uv`](https://docs.astral.sh/uv/) to manage
 dependencies (including the 3 local libraries under `libs/`:
-`wizwalker`, `wizsprinter`, `wizlaunch`). The `.venv` folder is NOT
-included in the repo (it's created on first setup).
+`wizwalker`, `wizsprinter`, `wizlaunch`).
 
 1. Install `uv` if you don't have it (see the
-   [official docs](https://docs.astral.sh/uv/getting-started/installation/)).
+   [official docs](https://docs.astral.sh/uv/getting-started/installation/)) —
+   this is the only manual step required.
 2. Clone this repo.
-3. From the project folder, run:
-   ```
-   uv sync
-   ```
-   This creates `.venv` and installs everything, including the local
-   libraries in editable mode.
-4. Note: `wizlaunch` (multi-account "vault" feature) is written in Rust
-   and needs a working Rust/MSVC toolchain to build correctly — if you
-   don't have one, that specific feature stays disabled, but everything
-   else (auto quest, auto combat, etc.) still works fine on a single
-   account.
+3. Double-click **`start.bat`**: if `.venv` doesn't exist yet, it sets
+   itself up automatically (runs `uv sync` for you) and then launches
+   Deimos. The first run takes a couple minutes to set up the
+   environment — that's normal.
 
-After the first setup, use `start.bat` for subsequent launches (see
-below).
+Note: `wizlaunch` (multi-account "vault" feature) is written in Rust
+and needs a working Rust/MSVC toolchain to build correctly — if you
+don't have one, that specific feature stays disabled, but everything
+else (auto quest, auto combat, etc.) still works fine on a single
+account.
 
 ### How to launch
 
