@@ -12,7 +12,7 @@ from wizwalker.memory.memory_objects.conditionals import charm_effect_types, war
 
 from .combat_backends.combat_config_parser import TargetType, TargetData, MoveConfig, TemplateSpell \
     , NamedSpell, SpellType, Spell, DrawSpell, Condition, AllCondition, ConditionTarget, ComparisonOp, AggregationMode \
-    , GambitSpec, ClearSpec, EchoSpec, SwapSpec, HangingType, HANGING_CATEGORIES, hanging_type_info
+    , GambitSpec, ClearSpec, EchoSpec, SwapSpec, MaxPipSpec, HangingType, HANGING_CATEGORIES, hanging_type_info
 from wizwalker.memory.memory_objects.conditionals import ReqHangingAura
 from .combat_backends.backend_base import BaseCombatBackend
 
@@ -115,7 +115,15 @@ charm_effects = {
     SpellEffects.modify_outgoing_heal,
     SpellEffects.modify_outgoing_heal_flat,
     SpellEffects.cloaked_charm,
-    SpellEffects.modify_accuracy
+    SpellEffects.modify_accuracy,
+    # Live testing (2026-08-16) showed real blade cards (Bladestorm, Balanceblade,
+    # Tri Blade, Magnify, Dragonblade - Amulet) all reading back as
+    # modify_incoming_armor_piercing rather than modify_outgoing_damage/
+    # modify_outgoing_armor_piercing. is_blade()/is_charm() also require param>0
+    # (blade) or param<0+enemy target (charm) and is_ward() already claims this
+    # same effect type for param<0+ally, so adding it here is safe -- it only
+    # ever resolves to a blade/charm when the sign+target don't already match a ward.
+    SpellEffects.modify_incoming_armor_piercing,
 }
 ward_effects = {
     SpellEffects.modify_incoming_armor_piercing,
@@ -124,7 +132,14 @@ ward_effects = {
     SpellEffects.modify_incoming_damage_over_time,
     SpellEffects.modify_incoming_heal,
     SpellEffects.modify_incoming_heal_flat,
-    SpellEffects.modify_incoming_heal_over_time
+    SpellEffects.modify_incoming_heal_over_time,
+    # Live testing (2026-08-16) showed Tower Shield (and Feint's enemy-side trap
+    # effect) reading back as minion_rank_damage(22) instead of
+    # modify_incoming_damage(23) -- same off-by-one pattern as the blade and
+    # enchant fixes above (every case observed so far reads exactly one enum
+    # value below what it should be). is_ward()/is_trap() still gate on
+    # param sign + target, so this only resolves to ward/trap when those match.
+    SpellEffects.minion_rank_damage,
 }
 
 ally_targets = {
@@ -319,7 +334,15 @@ async def is_req_satisfied(effect: DynamicSpellEffect, req: SpellType, template:
             is_satisfied = eff_type is SpellEffects.dispel
 
         case SpellType.type_mod_damage:
-            is_satisfied = eff_type is SpellEffects.modify_card_damage and target is EffectTarget.spell
+            # Live testing (2026-08-16) showed damage enchants (e.g. "Epic") reading back
+            # as SpellEffects.modify_card_cloak instead of modify_card_damage -- these two
+            # are adjacent enum values (51/52) and every enchant card observed so far reads
+            # as modify_card_cloak, never modify_card_damage, so any<mod_damage> templates
+            # silently matched nothing and every enchanted-cast priority fell through to
+            # casting the base spell unenchanted. Accept both until the true root cause
+            # (a memory-read offset issue, consistent with other post-patch offset bugs
+            # documented in SESSION_NOTES_2026-08-12.md) is confirmed and fixed upstream.
+            is_satisfied = eff_type in (SpellEffects.modify_card_damage, SpellEffects.modify_card_cloak) and target is EffectTarget.spell
 
         case SpellType.type_mod_heal:
             is_satisfied = eff_type is SpellEffects.modify_card_outgoing_heal and target is EffectTarget.spell
@@ -335,23 +358,71 @@ async def is_req_satisfied(effect: DynamicSpellEffect, req: SpellType, template:
         
 
 async def does_card_contain_reqs(card: CombatCard, template: TemplateSpell) -> bool:
+    # Headmaster/"Il Direttore" lesson-quiz cheat (2026-08-18): during that
+    # fight the hand is replaced with round-specific answer cards that all
+    # read as generic damage/buff effects, so any<damage> (and other generic
+    # reqs) happily "match" whichever one comes first -- picking blind among
+    # several answers instead of the one that's actually correct for the quiz
+    # shown on screen. Excluding them here forces literal-name priorities
+    # (see combat_config.txt) to be the only way to play the answerable
+    # rounds, and lets the unanswerable ones fall through to pass/discard
+    # instead of gambling on escalating max-health penalties.
+    #   - Attendance-N (round 1, "how many players"): solo answer is always
+    #     N=1, handled by a literal priority.
+    #   - Wand-{School}-Homework (round 2, "pick your school" when all 7
+    #     appear): character is Balance, handled by a literal priority.
+    #   - Lecture - Snack Break (round 3): the one wrong option out of 5
+    #     (Ask Questions/Participate/Listen/Take Notes are all safe per
+    #     live testing + community guides) -- only this one needs excluding,
+    #     the other 4 stay matchable so any<damage> picks one automatically.
+    #   - Wand-{School}-PopQuiz (round 4, "pick the opposite of your missing
+    #     school"): NOT hardcoded -- Balance has no defined single opposite
+    #     school in Wizard101's wheel (Fire<->Ice, Life<->Death, Storm<->Myth,
+    #     Balance stands alone), so any fixed guess would be wrong as often
+    #     as random. Excluded so the bot doesn't gamble; this round's -40%
+    #     max-health penalty on a miss is an accepted, undocumented-fixable
+    #     limitation without OCR to read the boss's displayed aura/prompt.
+    card_name = await card.name()
+    if card_name and (
+        card_name.startswith("Wand-Shadow-Attendance")
+        or card_name.endswith("-Homework")
+        or card_name.endswith("-PopQuiz")
+        or card_name == "Lecture - Snack Break"
+    ):
+        return False
     effects = await get_inner_card_effects(card)
     is_aoe_req = SpellType.type_aoe in template.requirements
-    # req_met / gambit() / clear() / echo() / swap() are meta-filters checked
-    # post-selection, not per-effect.
+    # req_met / gambit() / clear() / echo() / swap() / max_pips() are
+    # meta-filters checked post-selection, not per-effect. Bug found live
+    # (2026-08-17): MaxPipSpec was missing from this exclusion list, so it
+    # stayed in reqs_to_check -- is_req_satisfied() has no case for it and
+    # falls to `case _: is_satisfied = False`, which can never be matched
+    # by any effect. That made needed_matches permanently 1 higher than
+    # matched_reqs could ever reach, so every any<damage&max_pips(N)> line
+    # rejected every single candidate card, unconditionally. The real
+    # pip-cost check already exists as a proper post-selection filter in
+    # try_execute_config (max_pip_specs) - this template-level check should
+    # never have looked at MaxPipSpec at all.
     reqs_to_check = [
         r for r in template.requirements
         if r is not SpellType.type_req_met
-        and not isinstance(r, (GambitSpec, ClearSpec, EchoSpec, SwapSpec))
+        and not isinstance(r, (GambitSpec, ClearSpec, EchoSpec, SwapSpec, MaxPipSpec))
     ]
     matched_reqs = 0
     needed_matches = len(reqs_to_check)
 
     if SpellType.type_damage in template.requirements:
-        card_name = await card.name()
         eff_info = []
         for e in effects:
-            eff_info.append(f"{await e.effect_type()}@{await e.effect_target()}")
+            # Class name + param included (2026-08-17, multi-agent audit) to
+            # confirm/refute the leading theory for why Loremaster/Judgement
+            # never match any<damage>: pip-conversion spells' damage leaf
+            # likely reads back as SpellEffects.pip_conversion (not in
+            # damage_effects) rather than plain SpellEffects.damage, either
+            # because it's genuinely typed that way or because it's an
+            # unrecognized wrapper class that _flatten_effect() never
+            # unwraps. This line will show which, the next time it fires.
+            eff_info.append(f"{type(e).__name__}:{await e.effect_type()}@{await e.effect_target()}(param={await e.effect_param()})")
         _dbg(f"[MT-DBG] does_card_contain_reqs: card={card_name}, reqs={template.requirements}, effects=[{', '.join(eff_info)}]")
 
     for req in reqs_to_check:
@@ -434,6 +505,12 @@ class SprintyCombat(CombatHandler):
         self.had_first_round = False
         self.rel_round_offset = 0
         self.handle_mouseless = handle_mouseless
+        # Consecutive rounds spent on a "discard" move (no real cast landed).
+        # Config priorities like the AoE-fishing discard keep matching every
+        # round the trigger condition holds, which would otherwise stall the
+        # bot indefinitely re-discarding instead of attacking. Exposed to the
+        # DSL as the self.aoe_fish_streak pseudo-attribute.
+        self.aoe_fish_streak = 0
 
     async def handle_combat(self):
         self.turn_adjust = 0
@@ -442,6 +519,7 @@ class SprintyCombat(CombatHandler):
         self.rel_round_offset = 0
         self.was_pass = False
         self.had_first_round = False
+        self.aoe_fish_streak = 0
         self._did_deck_inspect = False  # one-shot deck dump per fight
         await super().handle_combat()
 
@@ -631,9 +709,42 @@ class SprintyCombat(CombatHandler):
 
     async def get_boss_or_none(self) -> Optional[CombatMember]:
         for m in await self.get_members():
-            if await m.is_boss():
-                return m
+            try:
+                if await m.is_boss():
+                    return m
+            except wizwalker.errors.MemoryReadError:
+                # is_boss() -> boss_mob() -> fetch_npc_behavior_template() can hit
+                # an invalid/null NPCBehaviorTemplate pointer for some combatants
+                # (observed live 2026-08-17: AddressOutOfRange - likely a
+                # player-controlled member or a minion type with no behavior
+                # template). Previously unexercised since no config ever used
+                # the `boss` target/condition before this session. Treat as
+                # "not a boss" instead of aborting the whole boss lookup (and
+                # every boss-gated DSL condition for the round) on one bad
+                # member's read.
+                continue
         return None
+
+    async def get_battlefield_effects(self) -> Tuple[Optional[DynamicSpellEffect], List[DynamicSpellEffect]]:
+        """Phase 1 of boss-cheat detection (2026-08-17, designed with the
+        user): CombatResolver (libs/wizwalker/.../combat_resolver.py) was
+        fully implemented but never wired into anything - it exposes a
+        single global_effect() plus a battlefield_effects() list, which is
+        very likely where many boss "cheats" (damage boosts, heal-block,
+        school immunity, etc.) actually live as applied SpellEffects rather
+        than being pure UI-text/script-only tricks. Reading this is a
+        memory read like everything else this session, not OCR - far more
+        reliable if it pans out. Returns (global_effect_or_None, [battlefield
+        effects]). Never tested live yet (written with the game closed) -
+        the debug line in handle_round() below is what will actually reveal,
+        the next time a level-125 cheating boss is fought with
+        DEIMOS_COMBAT_DEBUG=1 on, whether real cheats show up here at all."""
+        resolver = await self.client.duel.combat_resolver()
+        if resolver is None:
+            return None, []
+        global_eff = await resolver.global_effect()
+        battlefield = await resolver.battlefield_effects()
+        return global_eff, battlefield
 
     async def get_allies(self) -> List[CombatMember]:
         members = []
@@ -658,6 +769,24 @@ class SprintyCombat(CombatHandler):
             if await participant.team_id() != my_team_id:
                 members.append(mem)
         return members
+
+    async def get_adds(self) -> List[CombatMember]:
+        # "adds" = enemies minus the boss. Needed because avg(enemies)/
+        # all(enemies) conditions (used for AoE-sweep and the AoE-fishing
+        # discard) include the boss's health in the aggregate - in a
+        # boss+add fight a healthy boss (e.g. 78% HP) keeps that average/
+        # all-check high no matter how weak the add is, silently disabling
+        # both features for the exact fight type ("boss and a mob") they'd
+        # matter most for. Found live 2026-08-17 via multi-agent audit.
+        boss = await self.get_boss_or_none()
+        if boss is None:
+            return await self.get_enemies()
+        boss_id = await boss.owner_id()
+        adds = []
+        for e in await self.get_enemies():
+            if await e.owner_id() != boss_id:
+                adds.append(e)
+        return adds
 
     async def get_nth_ally_or_none(self, n: int) -> Optional[CombatMember]:
         allies = await self.get_allies()
@@ -822,6 +951,8 @@ class SprintyCombat(CombatHandler):
             return await self.get_enemies()
         elif ttype is TargetType.type_allies:
             return [await self.get_client_member()] + await self.get_allies()
+        elif ttype is TargetType.type_adds:
+            return await self.get_adds()
         return None
 
     # Map predicate-attribute aliases to (category, disposition) pairs. Built
@@ -841,15 +972,40 @@ class SprintyCombat(CombatHandler):
 
     async def _count_hanging_effects(self, member: CombatMember, category: str, disposition: Optional[HangingDisposition]) -> int:
         participant = await member.get_participant()
-        # Auras: engine enforces 1-per-side, but aura_effects() exposes one
-        # entry per sub-effect of a multi-effect aura spell (e.g. Punishment
-        # has 5 modify-effects → 5 entries). Treat the answer as boolean
-        # (0 or 1) so predicates like `self.beneficial_auras < 1` mean what
-        # users expect: "no aura active" vs "an aura is active".
-        if category == "auras":
-            effects = list(await participant.aura_effects())
-        else:
-            effects = list(await participant.hanging_effects())
+        try:
+            # Auras: engine enforces 1-per-side, but aura_effects() exposes one
+            # entry per sub-effect of a multi-effect aura spell (e.g. Punishment
+            # has 5 modify-effects → 5 entries). Treat the answer as boolean
+            # (0 or 1) so predicates like `self.beneficial_auras < 1` mean what
+            # users expect: "no aura active" vs "an aura is active".
+            if category == "auras":
+                effects = list(await participant.aura_effects())
+            else:
+                # Live testing (2026-08-17) showed hanging_effects() (private list,
+                # offset 432) consistently empty even right after a blade/ward was
+                # successfully cast -- self.beneficial_charms stayed 0 forever, so
+                # the bot never stopped re-blading. There's a separate
+                # public_hanging_effects() (offset 448) that mirrors what other
+                # combatants see about you, which is where buffs like blades
+                # plausibly land. Union both rather than replacing -- safer than
+                # assuming the private list is entirely wrong for every category.
+                effects = list(await participant.hanging_effects())
+                effects += list(await participant.public_hanging_effects())
+        except wizwalker.errors.MemoryReadError as e:
+            # Observed live (2026-08-17) right after adding boss-targeted
+            # conditions: reading a combatant's hanging-effect linked lists
+            # can hit an invalid pointer (AddressOutOfRange / "Unable to read
+            # memory at address 2") for a member whose combat data hasn't
+            # fully settled yet (e.g. right at combat start). Previously this
+            # propagated up through evaluate_condition's catch-all, silently
+            # failing that ENTIRE priority (not just this one attribute) -
+            # wasting a round's worth of otherwise-good priorities before
+            # reaching one whose condition doesn't touch hanging effects.
+            # Treat as "0 matching effects" instead - a safe default for
+            # both beneficial (don't block re-buffing) and harmful (don't
+            # block re-trapping) checks.
+            _dbg(f"[COND-DBG] _count_hanging_effects: read failed ({type(e).__name__}: {e}), treating as 0")
+            return 0
         type_list = self._HANGING_CATEGORY_MAP[category]
         count = 0
         for effect in effects:
@@ -887,16 +1043,39 @@ class SprintyCombat(CombatHandler):
             category, disposition = self._HANGING_ATTRS[condition.attribute]
             return float(await self._count_hanging_effects(member, category, disposition))
 
+        # Combat-instance pseudo-attribute, not a real member field - see
+        # aoe_fish_streak's docstring in __init__.
+        if condition.attribute == "aoe_fish_streak":
+            return float(self.aoe_fish_streak)
+
+        # Pseudo-attribute: total banked pips (normal + power). CombatMember
+        # only exposes normal_pips()/power_pips() separately - no single
+        # field for "how many pips total", which is what a pip-scaling
+        # finisher like Judgement actually cares about. Added 2026-08-17
+        # per user request: avoid casting Judgement on as little as 2 pips,
+        # wasting its per-pip scaling.
+        if condition.attribute == "total_pips":
+            return float((await member.normal_pips()) + (await member.power_pips()))
+
         attr_fn = getattr(member, condition.attribute, None)
         if attr_fn is None or not callable(attr_fn):
+            # Found live 2026-08-17 via multi-agent audit: this and the two
+            # cases below were silently indistinguishable from each other -
+            # a typo'd attribute name, a percent-condition on a field with
+            # no max_X() counterpart, and a genuine max=0 all just returned
+            # None with the caller only ever logging the generic
+            # "attr read returned None" line.
+            _dbg(f"[COND-DBG] _read_member_attr: no such attribute '{condition.attribute}'")
             return None
         actual = await attr_fn()
         if condition.is_percent:
             max_fn = getattr(member, f"max_{condition.attribute}", None)
             if max_fn is None or not callable(max_fn):
+                _dbg(f"[COND-DBG] _read_member_attr: no max_{condition.attribute}() for percent calc")
                 return None
             max_val = await max_fn()
             if max_val == 0:
+                _dbg(f"[COND-DBG] _read_member_attr: max_{condition.attribute}=0, percent undefined")
                 return None
             actual = (actual / max_val) * 100
         return float(actual)
@@ -933,31 +1112,51 @@ class SprintyCombat(CombatHandler):
             if not members:
                 return False
 
+            # Group-aggregation branches previously evaluated silently (no
+            # _dbg output at all) - found live 2026-08-17 via multi-agent
+            # audit as the exact class of gap that caused a real misdiagnosis
+            # (a boss's HP looked like an ordinary mob's because the
+            # deciding clause never got logged). Logging here now.
             if agg is AggregationMode.agg_any:
                 for m in members:
                     val = await self._read_member_attr(m, condition)
                     if val is not None and self._compare(val, condition.op, condition.value):
+                        if _DEBUG:
+                            # await m.name() is a real memory read - only pay
+                            # for it when debug logging is actually on, same
+                            # rule as the enemies-this-round block above.
+                            _dbg(f"[COND-DBG] agg_any MATCH: member={await m.name()} {condition.attribute}={val} {condition.op.value} {condition.value}")
                         return True
+                _dbg(f"[COND-DBG] agg_any: no match for {condition.attribute} {condition.op.value} {condition.value} across {len(members)} members")
                 return False
 
             elif agg is AggregationMode.agg_all:
                 for m in members:
                     val = await self._read_member_attr(m, condition)
                     if val is None or not self._compare(val, condition.op, condition.value):
+                        if _DEBUG:
+                            _dbg(f"[COND-DBG] agg_all FAIL: member={await m.name()} {condition.attribute}={val} vs {condition.op.value} {condition.value}")
                         return False
                 return True
 
             elif agg is AggregationMode.agg_avg:
                 total = 0.0
                 count = 0
+                parts = []
                 for m in members:
                     val = await self._read_member_attr(m, condition)
                     if val is not None:
                         total += val
                         count += 1
+                        if _DEBUG:
+                            parts.append(f"{await m.name()}={val}")
                 if count == 0:
+                    _dbg(f"[COND-DBG] agg_avg: no readable members for {condition.attribute}")
                     return False
-                return self._compare(total / count, condition.op, condition.value)
+                avg = total / count
+                result = self._compare(avg, condition.op, condition.value)
+                _dbg(f"[COND-DBG] agg_avg: {condition.attribute} avg={avg:.1f}(n={count}, {', '.join(parts)}) {condition.op.value} {condition.value} -> {result}")
+                return result
 
             return False
         except Exception as e:
@@ -1551,7 +1750,11 @@ class SprintyCombat(CombatHandler):
             [r for r in move_config.move.card.requirements if isinstance(r, SwapSpec)]
             if is_template else []
         )
-        needs_post_filter = needs_req_met or bool(gambit_clear_specs) or bool(swap_specs)
+        max_pip_specs = (
+            [r for r in move_config.move.card.requirements if isinstance(r, MaxPipSpec)]
+            if is_template else []
+        )
+        needs_post_filter = needs_req_met or bool(gambit_clear_specs) or bool(swap_specs) or bool(max_pip_specs)
 
         # When any post-selection filter is active we must iterate candidates
         # so a card whose filter-check fails can be skipped in favor of another
@@ -1571,6 +1774,20 @@ class SprintyCombat(CombatHandler):
             if single == "pass":
                 await self.pass_button()
                 return True
+            if single not in ("willcast", "discard") and isinstance(single, str):
+                # try_get_spell() also returns the bare keyword string for "none"
+                # (a NamedSpell name it recognizes but has no cast-path
+                # implementation for here). Previously this fell through to
+                # `candidates = [single]` and crashed the whole combat_loop task
+                # permanently with AttributeError the first time one of these
+                # keywords' card requirement was checked (e.g. the built-in
+                # default_config's "Willcast @ enemy"). Skip this priority instead.
+                # "willcast"/"discard" are NOT unimplemented - see the dedicated
+                # `if cur_card == "willcast"/"discard":` handling below - they
+                # just aren't real CombatCard objects, so they're let through
+                # here and the candidate-filtering loop skips straight past them.
+                _dbg(f"[MT-DBG] unimplemented spell keyword '{single}' for {move_config.move.card}, skipping")
+                return False
             candidates = [single]
 
         target = await self.try_get_config_target(move_config.target)
@@ -1585,6 +1802,13 @@ class SprintyCombat(CombatHandler):
 
         cur_card = None
         for cand in candidates:
+            if isinstance(cand, str):
+                # "willcast"/"discard" keyword, not a real CombatCard - none of
+                # the filters below apply to it (they all expect card objects).
+                # The dedicated `if cur_card == "willcast"/"discard":` handling
+                # further down deals with these directly.
+                cur_card = cand
+                break
             # Card has single-target damage — only compatible with enemy/boss targeting
             if await card_requires_target_selection(cand):
                 if ttype in (TargetType.type_aoe, TargetType.type_self, TargetType.type_ally):
@@ -1606,6 +1830,13 @@ class SprintyCombat(CombatHandler):
                     break
             if failed_spec:
                 continue
+            if max_pip_specs:
+                cand_pip_cost = await cand.pip_cost()
+                # None means unreadable (X-pip spell) - never reject on an
+                # unknown cost, only on a confirmed-too-expensive one.
+                if cand_pip_cost is not None and any(cand_pip_cost > spec.max_pips for spec in max_pip_specs):
+                    _dbg(f"[MT-DBG] max_pips rejected: card={await cand.name()} costs {cand_pip_cost}, limit {[s.max_pips for s in max_pip_specs]}")
+                    continue
             cur_card = cand
             break
 
@@ -1616,15 +1847,19 @@ class SprintyCombat(CombatHandler):
 
         # Multi-target spell — wrap single target in list for confirm button flow.
         # Use "enemies" / "allies" targets to select all, or select(...) for specific targets.
-        is_mt = await card_is_multi_target(cur_card)
-        _dbg(f"[MT-DBG] card={await cur_card.name()}, is_multi_target={is_mt}, target={target}, target_type={type(target).__name__}")
-        if is_mt:
-            if target is None:
-                _dbg(f"[MT-DBG] multi-target but target is None")
-                return False  # Multi-target needs explicit targets
-            if isinstance(target, CombatMember):
-                target = [target]  # Wrap so cast() uses list branch (clicks confirm)
-                _dbg(f"[MT-DBG] wrapped single target in list")
+        # Skip for "willcast"/"discard" - they're keyword strings, not real
+        # CombatCards, so card_is_multi_target()'s get_spell_effects() call
+        # would crash; their dedicated handling below deals with target itself.
+        if not isinstance(cur_card, str):
+            is_mt = await card_is_multi_target(cur_card)
+            _dbg(f"[MT-DBG] card={await cur_card.name()}, is_multi_target={is_mt}, target={target}, target_type={type(target).__name__}")
+            if is_mt:
+                if target is None:
+                    _dbg(f"[MT-DBG] multi-target but target is None")
+                    return False  # Multi-target needs explicit targets
+                if isinstance(target, CombatMember):
+                    target = [target]  # Wrap so cast() uses list branch (clicks confirm)
+                    _dbg(f"[MT-DBG] wrapped single target in list")
 
         if cur_card == "willcast":
             if willcasted:
@@ -1666,11 +1901,28 @@ class SprintyCombat(CombatHandler):
                     # Issue: 5. Casting wasn't that reliable
                     enchant_is_grayed = not await enchant_card.is_castable()
                     if enchant_is_grayed:
+                        # Previously silent - a real "why didn't it enchant"
+                        # report (2026-08-17, e.g. Epic never applied to
+                        # Nested Fury/Sandstorm) had nothing in the log to
+                        # confirm or rule this out. Whole priority aborts
+                        # here (falls through to the next one), so this is
+                        # worth knowing about explicitly.
+                        _dbg(f"[MT-DBG] enchant {await enchant_card.name()} found for {await cur_card.name()} but is_castable()=False, aborting this priority")
                         return False
                     previous_cards = await self.get_cards()
                     previous_card_names = Counter([await card.name() for card in previous_cards])
                     pre_enchant_count = len(await self.get_cards())
+                    enchant_attempts = 0
                     while len(await self.get_cards()) == pre_enchant_count:
+                        enchant_attempts += 1
+                        if enchant_attempts > 10:
+                            # The game silently refuses incompatible enchant/spell pairings
+                            # (e.g. a blade/ward-only enchant like "Sharpened Blade" aimed at
+                            # a damage spell) without ever changing the card count, which used
+                            # to spin this loop forever and freeze the bot. Bail out and let
+                            # the caller fall through to the next priority instead.
+                            _dbg(f"[MT-DBG] enchant cast of {await enchant_card.name()} onto {await cur_card.name()} never registered after {enchant_attempts} tries, aborting")
+                            return False
                         await enchant_card.cast(cur_card, sleep_time=self.config.cast_time*2)
                         await asyncio.sleep(self.config.cast_time*2) # give it some time for card list to update
 
@@ -1685,7 +1937,12 @@ class SprintyCombat(CombatHandler):
                             if second_enchant_card != "none":
                                 if second_enchant_card is not None:
                                     pre_enchant_count = len(await self.get_cards())
+                                    second_enchant_attempts = 0
                                     while len(await self.get_cards()) == pre_enchant_count:
+                                        second_enchant_attempts += 1
+                                        if second_enchant_attempts > 10:
+                                            _dbg(f"[MT-DBG] second enchant cast of {await second_enchant_card.name()} onto {await cur_card.name()} never registered after {second_enchant_attempts} tries, aborting")
+                                            return False
                                         await second_enchant_card.cast(cur_card, sleep_time=self.config.cast_time*2)
                                         await asyncio.sleep(self.config.cast_time*2) # give it some time for card list to update
                                     self.cur_card_count -= 1
@@ -1697,7 +1954,10 @@ class SprintyCombat(CombatHandler):
 
                 elif enchant_card is None and (isinstance(move_config.move.enchant, TemplateSpell) and not move_config.move.enchant.optional):
                     return False
-                
+
+                elif enchant_card is None:
+                    _dbg(f"[MT-DBG] optional enchant requested for {await cur_card.name()} but no matching enchant card found in hand -- casting unenchanted")
+
                 #elif enchant_card is None and enchant_is_grayed:
                 #    return False
 
@@ -1714,8 +1974,22 @@ class SprintyCombat(CombatHandler):
             return False  # this should not happen
         
         # Issue: 5. Casting wasn't that reliable
+        # 2026-08-17: this loop had no iteration cap. When the target-click
+        # inside CombatCard.cast() can't register (e.g. a slow "choose
+        # target" transition), it used to fail silently and this loop would
+        # re-look-up the exact same still-uncast card via try_get_spell and
+        # retry forever - the whole round (and combat) hangs, looking like
+        # the bot "can't select the enemy" on Judgement/traps/Feint. cast()
+        # now reports failure for the single-target click path; honor it
+        # here, and cap the loop regardless as a backstop for any other path.
+        cast_loop_attempts = 0
+        casted_anything = False
         try:
             while to_cast != None:
+                cast_loop_attempts += 1
+                if cast_loop_attempts > 10:
+                    _dbg(f"[MT-DBG] cast-loop for {move_config.move.card} exceeded 10 attempts, aborting")
+                    break
                 try:
                     if isinstance(target, Spell):
                         card_count = await self.get_num_card_windows()
@@ -1750,9 +2024,19 @@ class SprintyCombat(CombatHandler):
                             while await self.get_num_card_windows() == card_count:
                                 await asyncio.sleep(0.1)
                             self.cur_card_count -= 1
+                            casted_anything = True
                             await asyncio.sleep(self.config.cast_time) # give it some time for card list to update
                         break
-                    await to_cast.cast(target, sleep_time=self.config.cast_time*2)
+                    cast_ok = await to_cast.cast(target, sleep_time=self.config.cast_time*2)
+                    if cast_ok is False:
+                        # Target click never registered (see cast()'s own
+                        # comment) - the card is still in hand unchanged, so
+                        # re-querying try_get_spell below would just find the
+                        # exact same stuck card again. Stop instead of
+                        # spinning on a click that isn't going to work.
+                        _dbg(f"[MT-DBG] cast of {await to_cast.name()} never registered, aborting this priority")
+                        break
+                    casted_anything = True
                     await asyncio.sleep(self.config.cast_time) # give it some time for card list to update
                     if fused:
                         to_cast = await self.try_get_spell(NamedSpell(name=fused, is_literal=True))
@@ -1766,7 +2050,11 @@ class SprintyCombat(CombatHandler):
                     break # Issue: 8
         except wizwalker.errors.WizWalkerMemoryError or ValueError:
             pass # Let it happen if it happens
-        return True
+        # If every cast attempt failed (click never registered / loop capped
+        # before anything landed), report failure so handle_round's priority
+        # loop moves on to the next line instead of treating an empty round
+        # as "done".
+        return casted_anything
 
     async def fail_turn(self):
         self.turn_adjust -= 1
@@ -1787,6 +2075,53 @@ class SprintyCombat(CombatHandler):
             _dbg_castable = await self.get_castable_cards()
             _dbg_names = [await c.name() for c in _dbg_castable]
             _dbg(f"[MT-DBG] castable cards: {_dbg_names}")
+            if _DEBUG:
+                # Direct visibility into per-enemy HP each round - needed
+                # because compound (AllCondition) DSL conditions short-circuit
+                # on the first failing clause, so a boss/enemy .health check
+                # further down a line often never gets its own debug print.
+                # Misread live once (2026-08-17) as a result: assumed a 6702 HP
+                # reading was an ordinary mob when it was actually the boss,
+                # since enemy(0)'s ordering isn't guaranteed to put the boss
+                # last. This line removes the guesswork.
+                try:
+                    _dbg_enemies = await self.get_enemies()
+                except Exception as _e:
+                    _dbg_enemies = []
+                    _dbg(f"[MT-DBG] enemies this round: FAILED to list enemies ({type(_e).__name__}: {_e})")
+                _dbg_enemy_info = []
+                for _e in _dbg_enemies:
+                    try:
+                        _e_is_boss = await _e.is_boss()
+                    except wizwalker.errors.MemoryReadError:
+                        _e_is_boss = "?"  # same invalid-behavior-template read as get_boss_or_none()
+                    try:
+                        _dbg_enemy_info.append(f"{await _e.name()}[BOSS={_e_is_boss}]={await _e.health()}/{await _e.max_health()}")
+                    except Exception as _e2:
+                        _dbg_enemy_info.append(f"<read failed: {type(_e2).__name__}: {_e2}>")
+                if _dbg_enemies:
+                    _dbg(f"[MT-DBG] enemies this round: {_dbg_enemy_info}")
+
+                # Phase 1 of boss-cheat detection (2026-08-17, designed with
+                # the user, never tested live): dump the battlefield-wide
+                # effects CombatResolver exposes - if a level-125 boss's
+                # cheat (damage boost, heal-block, school immunity, etc.)
+                # shows up here as a real applied effect, it can be reacted
+                # to directly via memory reads instead of screen-scraping
+                # the game's cheat-announcement text with OCR. If a fight
+                # against a known-cheating boss logs nothing meaningful here,
+                # that's the signal OCR is actually needed for that cheat.
+                try:
+                    _dbg_global_eff, _dbg_battlefield_effs = await self.get_battlefield_effects()
+                    _dbg_bf_info = []
+                    if _dbg_global_eff is not None:
+                        _dbg_bf_info.append(f"GLOBAL:{await _dbg_global_eff.effect_type()}@{await _dbg_global_eff.effect_target()}(param={await _dbg_global_eff.effect_param()})")
+                    for _bf_e in _dbg_battlefield_effs:
+                        _dbg_bf_info.append(f"{await _bf_e.effect_type()}@{await _bf_e.effect_target()}(param={await _bf_e.effect_param()}, disposition={await _bf_e.disposition()})")
+                    if _dbg_bf_info:
+                        _dbg(f"[CHEAT-DBG] battlefield effects this round: {_dbg_bf_info}")
+                except Exception as _bf_ex:
+                    _dbg(f"[CHEAT-DBG] battlefield effects read FAILED ({type(_bf_ex).__name__}: {_bf_ex})")
             await self._inspect_deck_once()
             self.cur_card_count = len(await self.get_cards()) + (await self.get_card_counts())[0]
                 
@@ -1823,8 +2158,23 @@ class SprintyCombat(CombatHandler):
                     if round_config is not None:
                         for p in round_config.priorities:  # go through rounds priorities
                             if await self.try_execute_config(p):
+                                # p.move can also be a list of alternative Moves
+                                # (an OR-group within one priority - see the
+                                # default_config "Willcast/Sharpened Blade/..."
+                                # gambit line) rather than a single Move, which
+                                # has no .card. Only a plain single Move whose
+                                # card is the "discard" keyword counts toward
+                                # the fishing streak.
+                                move = p.move
+                                if isinstance(move, list):
+                                    self.aoe_fish_streak = 0
+                                elif isinstance(move.card, NamedSpell) and move.card.name == "discard":
+                                    self.aoe_fish_streak += 1
+                                else:
+                                    self.aoe_fish_streak = 0
                                 break  # we found a working priority and managed to cast it
                         else:
+                            self.aoe_fish_streak = 0
                             await self.pass_button()
                     else:  # Very bad. Probably using empty config
                         await self.config.handle_no_cards_given()

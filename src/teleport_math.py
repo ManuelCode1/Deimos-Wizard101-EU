@@ -1,4 +1,5 @@
 import asyncio
+from loguru import logger
 from wizwalker import XYZ, Orient, Client, Keycode
 from wizwalker.file_readers.wad import Wad
 import math
@@ -186,8 +187,12 @@ async def teleport_move_adjust(client: Client, xyz : XYZ, delay : float = 0.7):
         # print("teleport started")
         try:
             await client.teleport(xyz, wait_on_inuse= True, purge_on_after_unuser_fixer = True)
-        except:
-            pass
+        except Exception as e:
+            # Diagnostic 2026-08-17: a stuck-navigation case showed teleport
+            # requests to increasingly high Z having zero effect (position
+            # never changed at all, not even briefly) - this used to swallow
+            # whatever client.teleport() was raising with no trace of it.
+            logger.debug(f'Client {client.title} - teleport_move_adjust to {xyz} raised {type(e).__name__}: {e}')
         # print("teleport completed")
         await asyncio.sleep(delay)
         await client.send_key(Keycode.A, 0.05)
@@ -217,24 +222,70 @@ async def auto_adjusting_teleport(client: Client, quest_position: XYZ = None):
     adjusted_position = quest_position
     mod_amount = 50
     current_angle = 0
+    # Bounded so a bad Z (see below) can't spiral at a fixed height for the
+    # whole 2-minute try_task_coro retry budget before ever trying to lift.
+    max_spiral_attempts = 20
+    spiral_attempts = 0
     if await is_free(client):
         await teleport_move_adjust(client, quest_position)
+        logger.debug(f'Client {client.title} - spiral: initial direct teleport to quest_position {quest_position}, now at {await client.body.position()}')
     else:
         return
     while are_xyzs_within_threshold((await client.body.position()), original_position, 50) and await client.zone_name() == original_zone_name:
         if not await is_free(client):
                 return
+        elif spiral_attempts >= max_spiral_attempts:
+            logger.debug(f'Client {client.title} - spiral: hit max_spiral_attempts ({max_spiral_attempts}) still within 50 of {original_position}, falling through to Z unstick')
+            break
         elif not are_xyzs_within_threshold(original_position, quest_position, 1):
             adjusted_position = calc_PointOn3DLine(original_position, quest_position, mod_amount)
             rotated_position = rotate_point(quest_position, adjusted_position, current_angle)
             if await is_free(client):
                 await teleport_move_adjust(client, rotated_position)
+                logger.debug(f'Client {client.title} - spiral attempt {spiral_attempts}: requested={rotated_position}, now at={await client.body.position()}')
             else:
                 return
             mod_amount += 100
             current_angle += 92
+            spiral_attempts += 1
         else:
+            logger.debug(f'Client {client.title} - spiral: original_position and quest_position already within 1 of each other, nothing to spiral toward - falling through to Z unstick')
             break
+
+    # The spiral above only ever varies X/Y - rotate_point() explicitly keeps
+    # the original Z. If we're stuck because that Z is below the walkable
+    # floor mesh (common on multi-level zones like Empyrea), no amount of
+    # spiraling at the same height will free us. Try teleporting straight up
+    # in increasing steps instead; the game's own collision/gravity will pull
+    # the character back down onto the nearest real floor from above.
+    if await is_free(client) and are_xyzs_within_threshold((await client.body.position()), original_position, 50) and await client.zone_name() == original_zone_name:
+        logger.debug(f'Client {client.title} - Z unstick starting from {original_position}')
+        freed = False
+        for z_lift in (300, 800, 1500, 3000):
+            if not await is_free(client):
+                return
+            lifted_position = XYZ(x=original_position.x, y=original_position.y, z=original_position.z + z_lift)
+            await teleport_move_adjust(client, lifted_position)
+            await asyncio.sleep(1.0)  # let gravity settle the character onto the floor below
+            settled_position = await client.body.position()
+            logger.debug(f'Client {client.title} - Z unstick lift +{z_lift}: requested={lifted_position}, settled at={settled_position}')
+            if await client.zone_name() != original_zone_name:
+                return
+            if not are_xyzs_within_threshold(settled_position, original_position, 50):
+                freed = True
+                break
+
+        # Moving away from the stuck spot isn't the actual goal - a straight-up
+        # teleport lands exactly where requested with nothing to fall onto
+        # (confirmed live: settled position == requested position, meaning the
+        # character was left floating, not on a real floor). Now that we're
+        # clear of whatever geometry was trapping us at the original Z, retry
+        # the real objective directly.
+        if freed and await is_free(client):
+            await teleport_move_adjust(client, quest_position)
+            await asyncio.sleep(1.0)
+            final_position = await client.body.position()
+            logger.debug(f'Client {client.title} - Z unstick: retrying quest_position {quest_position}, landed at={final_position}')
             
 async def fallback_spiral_tp(client: Client, xyz: XYZ):
     await auto_adjusting_teleport(client, xyz)

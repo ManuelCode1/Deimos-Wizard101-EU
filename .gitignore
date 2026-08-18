@@ -17,8 +17,11 @@ dist/
 !uv.lock
 
 Deimos.exe_extracted/
+combat_debug.log
+combat_config.txt
 
 # Local analysis notes, not for publication
+MY_BALANCE_DECK_CARDS.md
 BOT_SECURITY_ANALYSIS.md
 CRITICAL_SECURITY_REVIEW.md
 FINAL_SECURITY_VERDICT.md

@@ -90,9 +90,19 @@ class Quester():
 
     # TODO: Does this need a client?
     async def get_quest_zone_name(self, c: Client) -> str:
-        # <center>Collect Cog in Triton Avenue (0 of 3)</center>
-        # Collect Cog in Triton Avenue (0 of 3)
-        # -> 'Triton Avenue'
+        # English: <center>Collect Cog in Triton Avenue (0 of 3)</center>
+        #          Collect Cog in Triton Avenue (0 of 3) -> 'Triton Avenue'
+        # Italian: Sconfiggi Serafina ombra e prendi chiavi del Faro. Qui: Zanadu
+        #          -> 'Zanadu'
+        #
+        # The "\s+in\s+" pattern only matches English phrasing. On an
+        # Italian-localized client this always returned '' - and since an
+        # empty string is a substring of everything in Python, the caller's
+        # `piece in d_location` check in find_quest_zone_area_name() then
+        # silently "matched" the FIRST entry in door_locations instead of
+        # the real destination, sending the character to the wrong world.
+        # Reported live 2026-08-18 (auto-quest stalled at a spiral door for
+        # "Qui: Zanadu" until this was found via the new debug logging).
 
         query = await self.read_quest_txt(c)
 
@@ -101,10 +111,20 @@ class Quester():
         resultwords  = [word for word in querywords if word.lower() not in stopwords]
         s = ' '.join(resultwords)
 
-        res = re.findall(r"\s+in\s+([^\(]*)", s)
-        if len(res) == 0:
-            return ''
-        return res[0].strip()
+        res = re.findall(r"\s+in\s+([^\(<]*)", s)
+        if len(res) > 0:
+            return res[0].strip()
+
+        # Stop at '<' too, not just '(' - the raw text's trailing "</center>"
+        # has no space before it (e.g. "...Qui: Zanadu</center>"), so without
+        # this the captured location was "zanadu</center>" instead of
+        # "zanadu" and never matched anything in door_locations. Confirmed
+        # live 2026-08-18 via the new debug logging.
+        res = re.findall(r"Qui:\s*([^\(<]*)", s)
+        if len(res) > 0:
+            return res[0].strip()
+
+        return ''
 
     async def get_truncated_quest_objectives(self, p: Client) -> str:
         quest_objective = await get_quest_name(p)
@@ -335,7 +355,16 @@ class Quester():
 
     async def guarantee_use_potion(self, p: Client):
         if await is_free(p):
-            if await is_potion_needed(p, minimum_mana=16):
+            # This function only ever drinks a potion already owned (a
+            # click_window_by_path call below, no navigation/buying) - so
+            # like auto_quest_solo's potion call, it no longer waits on the
+            # "Auto Potion" toggle, only on the master use_potions setting.
+            # Split 2026-08-17 per explicit user request: the toggle should
+            # gate "go buy more potions", not "drink the ones I already
+            # have" - conflating them meant a low-health character with a
+            # full potion bag got no relief between fights just because the
+            # buy-more toggle happened to be off.
+            if getattr(p, 'use_potions', True) and await is_potion_needed(p, minimum_mana=16):
                 original_potion_count = await p.stats.potion_charge()
                 while await p.stats.potion_charge() == original_potion_count and original_potion_count >= 1:
                     logger.debug(f'Client {p.title} - Using potion')
@@ -387,26 +416,42 @@ class Quester():
         # await asyncio.gather(*[c.wait_for_zone_change() for c in self.clients])
 
     async def find_quest_zone_area_name(self, client: Client, door_locations: list) -> Optional[str]:
+        raw_quest_text = await self.read_quest_txt(client)
         location = await self.get_quest_zone_name(client)
+        logger.debug(f'Client {client.title} - find_quest_zone_area_name: raw_quest_text="{raw_quest_text}" parsed_location="{location}"')
         location = location.lower()
         parts_of_string = location.split(" ")
         for piece in parts_of_string:
             for d_location in door_locations:
                 if piece in d_location:
                     self.d_location = d_location
+                    logger.debug(f'Client {client.title} - find_quest_zone_area_name: matched door_location="{d_location}"')
                     return d_location
+        logger.debug(f'Client {client.title} - find_quest_zone_area_name: no match found in {door_locations}')
+        return None
 
     async def new_world_doors(self, client: Client) -> bool:
-        if "Streamportal" in await self.read_spiral_door_title(client):
+        title = await self.read_spiral_door_title(client)
+        # The game client is Italian-localized here - "Streamportal" reads as
+        # "Portale Raggiante" and never matched the English-only check,
+        # silently disabling world selection (new_portals_cycle never ran)
+        # and falling back to spiral_door_with_quest's blind teleport-click,
+        # which can't pick a destination. Reported live 2026-08-18: auto-quest
+        # appeared to stop working entirely at a spiral door. Nanavator's
+        # Italian title is still unconfirmed - add it here once seen live.
+        if "Streamportal" in title or "Portale Raggiante" in title:
             location = await self.find_quest_zone_area_name(client, streamportal_locations)
+            logger.debug(f'Client {client.title} - new_world_doors: Streamportal/Portale Raggiante matched, cycling to location="{location}"')
             await new_portals_cycle(client, location)
             return True
 
-        elif "Nanavator" in await self.read_spiral_door_title(client):
+        elif "Nanavator" in title:
             location = await self.find_quest_zone_area_name(client, nanavator_locations)
+            logger.debug(f'Client {client.title} - new_world_doors: Nanavator matched, cycling to location="{location}"')
             await new_portals_cycle(client, location)
             return True
 
+        logger.debug(f'Client {client.title} - new_world_doors: title "{title}" matched neither Streamportal/Portale Raggiante nor Nanavator')
         return False
 
     async def handle_spiral_navigation(self):
@@ -1329,12 +1374,53 @@ class Quester():
                 await asyncio.sleep(.1)
 
     async def auto_quest_solo(self, auto_pet_disabled=False, ignore_pet_level_up=False, play_dance_game=False):
-        if await is_free(self.client):
+        if await is_visible_by_path(self.client, spiral_door_world_path):
+            # A spiral door's world-selection menu (lists destinations like
+            # Zanadu, Fantasia) is already open. This must run BEFORE the
+            # is_free() gate below, not inside it - is_free() now treats an
+            # open door as "not free" (src/utils.py) so every other loop
+            # correctly waits, but that means the gated body below would
+            # never run either, leaving nothing to actually close the menu.
+            # Previously nothing dismissed this at all: the character sat on
+            # it indefinitely while unrelated re-teleport logic kept firing
+            # elsewhere. Reported live 2026-08-18 (user had to close it by
+            # hand). Mirrors handle_spiral_navigation()'s logic already used
+            # on the multi-client leader path.
+            door_title = await self.read_spiral_door_title(self.client)
+            logger.debug(f'Client {self.client.title} - spiral door menu open, title="{door_title}"')
+            if not await self.new_world_doors(self.client):
+                logger.debug(f'Client {self.client.title} - spiral door title matched neither Streamportal nor Nanavator - falling back to spiral_door_with_quest (blind teleport click, no destination selection)')
+                await spiral_door_with_quest(self.client)
+        elif await is_free(self.client):
+            # If the "resume dungeon" button (the one above the normal
+            # teleport button, shown after dying/leaving a dungeon instance)
+            # is visible, use it instead of re-navigating and re-clearing the
+            # whole dungeon from the entrance. This already existed for the
+            # multi-client leader path (handle_dungeon_recall) but was never
+            # wired into the solo path, which is what actually runs for a
+            # single-client setup.
+            await self.dungeon_recall(self.client)
+
             if await is_potion_needed(self.client) and await self.client.stats.current_mana() > 1 and await self.client.stats.current_hitpoints() > 1:
                 await collect_wisps(self.client)
 
+            # Drinking a potion already owned is always safe during questing
+            # (auto_potions()'s use_potion() call is a pure UI click, no
+            # navigation) so it no longer waits on the "Auto Potion" toggle -
+            # only the "go to Ravenwood/Commons/Hilda and BUY more" behavior
+            # (auto_potions()'s buy= path, refill_potions()) stays gated
+            # behind it. Split 2026-08-17 per explicit user request: with
+            # both behaviors under one toggle and the toggle off, the
+            # character walked into back-to-back fights critically low on
+            # health with full potions sitting unused in the bag - observed
+            # live tonight (dropped to 2% HP mid-fight). Combat healing
+            # itself is unaffected - that's handled entirely by the user's
+            # combat_config.txt heal priority, not this function.
             if self.client.use_potions:
-                await auto_potions(self.client, True, buy=self.client.buy_potions)
+                await auto_potions(
+                    self.client, True,
+                    buy=getattr(self.client, 'auto_potion_status', False) and self.client.buy_potions,
+                )
 
             quest_xyz = await self.client.quest_position.position()
 
@@ -1368,6 +1454,57 @@ class Quester():
                     await self.handle_questing_zone_change()
 
                     await asyncio.sleep(.5)
+
+                    # Track real forward progress even while still far from the
+                    # objective - this branch used to unconditionally reset
+                    # stall_count to 0 every iteration, so a character stuck
+                    # bouncing in place (navmap_tp's own "moved >5 units from
+                    # where THIS call started" success check can report false
+                    # success from small bounces with zero net progress) never
+                    # accumulated enough stalled iterations to trigger a
+                    # Z-unstick - unlike the near-objective (<750) branch below,
+                    # which already had this check. Reported live 2026-08-18:
+                    # stuck in EM_Z15_NightmareKrok on a far-away "Usa cristallo"
+                    # objective for 40+ seconds with zero recovery attempted,
+                    # because this branch had no stall detection at all.
+                    post_tp_pos = await self.client.body.position()
+                    last_far_pos = getattr(self.client, 'far_stall_position', None)
+                    if last_far_pos is not None and are_xyzs_within_threshold(last_far_pos, post_tp_pos, 20):
+                        self.client.far_stall_count = getattr(self.client, 'far_stall_count', 0) + 1
+                    else:
+                        self.client.far_stall_count = 0
+                    self.client.far_stall_position = post_tp_pos
+
+                    if self.client.far_stall_count >= 15 and not self.client.entity_detect_combat_status and await is_free(self.client):
+                        logger.debug(f'Client {self.client.title} - appears stuck far from objective ({calc_Distance(quest_xyz, post_tp_pos):.2f} away) without making progress - attempting Z unstick.')
+                        await auto_adjusting_teleport(self.client, quest_xyz)
+                        self.client.far_stall_count = 0
+
+                    self.client.stall_count = 0
+                elif not await is_visible_by_path(self.client, npc_range_path):
+                    # We're within range but not re-teleporting (see comment
+                    # above) and there's no interactable in sight either - if
+                    # this persists it usually means navmap_tp's initial
+                    # "did the position change" check declared success after
+                    # landing us underground/in geometry near the right X/Y
+                    # but wrong Z, so we never reach the objective and never
+                    # re-teleport. Detect the stall and unstick by lifting Z.
+                    last_pos = getattr(self.client, 'stall_position', None)
+                    if last_pos is not None and are_xyzs_within_threshold(last_pos, current_pos, 5):
+                        self.client.stall_count = getattr(self.client, 'stall_count', 0) + 1
+                    else:
+                        self.client.stall_count = 0
+                    self.client.stall_position = current_pos
+
+                    if self.client.stall_count >= 40 and not self.client.entity_detect_combat_status and await is_free(self.client):
+                        # Never teleport while in combat - unlike the navmap_tp
+                        # call above (which already waits out combat before
+                        # moving), this branch had no such guard, so a fight
+                        # starting while the stall counter was climbing could
+                        # get the character yanked away mid-duel.
+                        logger.debug(f'Client {self.client.title} - appears stuck near objective without reaching it - attempting Z unstick.')
+                        await auto_adjusting_teleport(self.client, quest_xyz)
+                        self.client.stall_count = 0
                 if await is_visible_by_path(self.client, cancel_chest_roll_path):
                     # Handles chest reroll menu, will always cancel
                     await click_window_by_path(self.client, cancel_chest_roll_path)
@@ -1442,9 +1579,11 @@ class Quester():
 
 
 async def is_free_leader_questing(client: Client):
-    # Returns True if not in combat, loading screen, dialogue, or forced animation dialogue.
+    # Returns True if not in combat, loading screen, dialogue, forced animation
+    # dialogue, or a modal confirmation popup - see is_free() in src/utils.py
+    # for why the last check was added.
     dialogue_text = await read_dialogue_text(client)
-    return not any([await client.is_loading(), await client.in_battle(), await is_visible_by_path(client, advance_dialog_path), client.entity_detect_combat_status, (dialogue_text != '')])
+    return not any([await client.is_loading(), await client.in_battle(), await is_visible_by_path(client, advance_dialog_path), client.entity_detect_combat_status, (dialogue_text != ''), await is_visible_by_path(client, generic_modal_box_path)])
 
 
 async def read_dialogue_text(p: Client) -> str:

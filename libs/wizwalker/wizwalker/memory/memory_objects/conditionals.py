@@ -20,6 +20,14 @@ charm_effect_types = [
     SpellEffects.push_converted_charm,
     SpellEffects.steal_converted_charm,
     SpellEffects.remove_converted_charm,
+    # Live testing (2026-08-16) showed cast blade cards (Balanceblade etc.)
+    # never registering as an active beneficial_charms hanging effect --
+    # they show up as modify_incoming_armor_piercing instead of
+    # modify_outgoing_damage, same off-by-one pattern already patched for
+    # card-side blade detection in sprinty_combat.py's charm_effects set.
+    # This is the separate list used for counting *active* hanging effects
+    # (self.beneficial_charms), so it needs the same addition independently.
+    SpellEffects.modify_incoming_armor_piercing,
 ]
 
 over_time_effect_types = [
@@ -57,6 +65,11 @@ ward_effect_types = [
     SpellEffects.modify_card_incoming_damage,
     SpellEffects.modify_incoming_damage_over_time,
     SpellEffects.modify_incoming_heal_over_time,
+    # Live testing (2026-08-16) showed Tower Shield never registering as an
+    # active beneficial_wards hanging effect -- reads as minion_rank_damage
+    # instead of modify_incoming_damage, same off-by-one pattern patched for
+    # card-side ward/trap detection in sprinty_combat.py's ward_effects set.
+    SpellEffects.minion_rank_damage,
 ]
 
 # SpellEffects values that ReqHangingAura.m_effectType can name. Sourced from

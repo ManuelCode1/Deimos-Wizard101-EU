@@ -21,13 +21,14 @@ def get_sprinty_grammar():
             COND_AND: "&&"
             _cond_and: _newlines? COND_AND _newlines?
 
-            cond_target: cond_target_self | cond_target_boss | cond_target_enemy | cond_target_ally | cond_target_enemies | cond_target_allies
+            cond_target: cond_target_self | cond_target_boss | cond_target_enemy | cond_target_ally | cond_target_enemies | cond_target_allies | cond_target_adds
             cond_target_self: _spaced{"self"}
             cond_target_boss: _spaced{"boss"}
             cond_target_enemy: _spaced{"enemy"} (_open_paren INT _close_paren)?
             cond_target_ally: _spaced{"ally"} (_open_paren INT _close_paren)?
             cond_target_enemies: cond_agg _open_paren _spaced{"enemies"} _close_paren
             cond_target_allies: cond_agg _open_paren _spaced{"allies"} _close_paren
+            cond_target_adds: cond_agg _open_paren _spaced{"adds"} _close_paren
             cond_agg: cond_agg_any | cond_agg_all | cond_agg_avg
             cond_agg_any: _spaced{"any"}
             cond_agg_all: _spaced{"all"}
@@ -73,7 +74,7 @@ def get_sprinty_grammar():
             auto: _spaced{"auto"}
             
             any_spell: _spaced{"any"} _less_than spell_type [(_and spell_type)*]? _greater_than
-            spell_type: spell_damage | spell_aoe | spell_heal_self | spell_heal_other | spell_heal | spell_blade | spell_charm | spell_ward | spell_trap | spell_enchant | spell_aura | spell_global | spell_polymorph | spell_shadow | spell_shadow_creature | spell_pierce | spell_prism | spell_dispel | spell_inc_damage | spell_out_damage | spell_inc_heal | spell_out_heal | spell_mod_damage | spell_mod_heal | spell_mod_pierce | spell_req_met | spell_gambit | spell_clear | spell_echo | spell_swap
+            spell_type: spell_damage | spell_aoe | spell_heal_self | spell_heal_other | spell_heal | spell_blade | spell_charm | spell_ward | spell_trap | spell_enchant | spell_aura | spell_global | spell_polymorph | spell_shadow | spell_shadow_creature | spell_pierce | spell_prism | spell_dispel | spell_inc_damage | spell_out_damage | spell_inc_heal | spell_out_heal | spell_mod_damage | spell_mod_heal | spell_mod_pierce | spell_req_met | spell_gambit | spell_clear | spell_echo | spell_swap | spell_max_pips
             spell_damage: _spaced{"damage"}
             spell_aoe: _spaced{"aoe"}
             spell_heal: _spaced{"heal"}
@@ -104,6 +105,7 @@ def get_sprinty_grammar():
             spell_clear:  _spaced{"clear"}  _open_paren hanging_args _close_paren
             spell_echo:   _spaced{"echo"}   _open_paren hanging_args _close_paren
             spell_swap:   _spaced{"swap"}   _open_paren hanging_args _close_paren
+            spell_max_pips: _spaced{"max_pips"} _open_paren INT _close_paren
             hanging_args: hanging_kw | hanging_kw _comma INT
             hanging_kw: NAME
 
@@ -215,6 +217,9 @@ class TreeToConfig(Transformer):
 
     def cond_target_allies(self, items):
         return ConditionTarget(TargetType.type_allies, aggregation=items[0])
+
+    def cond_target_adds(self, items):
+        return ConditionTarget(TargetType.type_adds, aggregation=items[0])
 
     def cond_agg(self, items):
         return items[0]
@@ -469,6 +474,9 @@ class TreeToConfig(Transformer):
     def spell_swap(self, items):
         hanging_type, min_count = items[0]
         return SwapSpec(hanging_type, min_count)
+
+    def spell_max_pips(self, items):
+        return MaxPipSpec(int(items[0]))
 
     INT = int
 

@@ -662,7 +662,9 @@ async def main():
 		
 		if not freecam_status:
 			auto_potion_status ^= True
-			
+			for p in walker.clients:
+				p.auto_potion_status ^= True
+
 			if auto_potion_status:
 				logger.debug(f'Enabling auto potion.')
 				gui_send_queue.put(deimosgui.GUICommand(deimosgui.GUICommandType.UpdateWindow, ('Auto PotionStatus', 'Enabled')))
@@ -877,8 +879,19 @@ async def main():
 						if questing_task is not None and not questing_task.cancelled() and not client_in_solo_zone:
 								logger.debug(f'Questing appears to have halted - restarting.')
 								questing_task.cancel()
+								# .cancel() only schedules a CancelledError at the task's next
+								# await point - it doesn't block until the task actually stops.
+								# The old fixed 1s sleep was a guess, not a guarantee: if the old
+								# task was deep in a slow await chain (e.g. a multi-step teleport
+								# recovery), it could still be alive when the block below created
+								# a *second* questing_loop task, leaving two loops running
+								# concurrently against the same hooked client - a real cause of
+								# the memory-read errors seen in this scenario, not just symptom.
+								try:
+									await questing_task
+								except (asyncio.CancelledError, Exception):
+									pass
 								questing_task = None
-								await asyncio.sleep(1.0)
 
 								if questing_task is None:
 									questing_task = asyncio.create_task(try_task_coro(questing_loop, walker.clients, True))
@@ -1204,6 +1217,7 @@ async def main():
 		client.questing_status = False
 		client.sigil_status = False
 		client.auto_pet_status = False
+		client.auto_potion_status = False
 		client.feeding_pet_status = False
 		client.use_team_up = use_team_up
 		client.dance_hook_status = False
@@ -1222,7 +1236,20 @@ async def main():
 		client.kill_minions_first = kill_minions_first
 		client.automatic_team_based_combat = automatic_team_based_combat
 		client.latest_drops = ''
-		client.combat_config = default_config
+		# Auto-load the last config the user actually applied via "Imposta
+		# stili di gioco", instead of always starting on the built-in
+		# default_config until manually re-imported+re-applied every single
+		# launch - this exact gap caused real live confusion multiple times
+		# in one session (2026-08-17): several fights ran on default_config
+		# unnoticed because the user had to remember two manual GUI steps
+		# after every restart. delegate_combat_configs with no "###pX"
+		# markers (the normal case for a single-client setup) assigns the
+		# whole saved text to client index 0, which is what's requested here.
+		_saved_combat_config = settings.get_setting('last_combat_config')
+		if _saved_combat_config:
+			client.combat_config = delegate_combat_configs(_saved_combat_config, 1).get(0, default_config)
+		else:
+			client.combat_config = default_config
 		client.use_potions = use_potions
 		client.buy_potions = buy_potions
 		client.client_to_follow = client_to_follow

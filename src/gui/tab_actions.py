@@ -170,6 +170,17 @@ def build_combat_tab(ctx):
     ctx.widget_tags['combat_config'] = editor
     layout.addWidget(editor, 1)
 
+    # Pre-fill from the last config the user actually applied (clicked "Imposta
+    # stili di gioco" for), so the box always reflects what's really active
+    # instead of starting empty every launch - previously this meant every
+    # Deimos restart silently fell back to the built-in default_config until
+    # the user remembered to re-import AND re-click apply, which caused real
+    # confusion/misdiagnosis multiple times in one session (2026-08-17).
+    if ctx.settings:
+        _saved_combat_config = ctx.settings.get_setting('last_combat_config')
+        if _saved_combat_config:
+            editor.setPlainText(_saved_combat_config)
+
     btn_row = QHBoxLayout()
 
     def combat_import():
@@ -192,7 +203,13 @@ def build_combat_tab(ctx):
                 pass
 
     def set_playstyles_callback():
-        ctx.send_queue.put(GUICommand(GUICommandType.SetPlaystyles, editor.toPlainText()))
+        text = editor.toPlainText()
+        # Persist so the next Deimos launch auto-loads this instead of
+        # silently defaulting to the built-in config until manually
+        # re-applied - see the pre-fill comment above for why this matters.
+        if ctx.settings:
+            ctx.settings.set_setting('last_combat_config', text)
+        ctx.send_queue.put(GUICommand(GUICommandType.SetPlaystyles, text))
 
     recent_btn = ctx.registry.action_icon_btn(ctx.svgs['recent'], ctx.tl('recent_imports'), lambda: None)
     recent_btn.clicked.disconnect()

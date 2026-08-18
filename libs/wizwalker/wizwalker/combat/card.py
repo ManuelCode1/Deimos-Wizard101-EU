@@ -1,6 +1,8 @@
 import asyncio
 from typing import List, Optional, Union
 
+from loguru import logger
+
 import wizwalker
 
 
@@ -98,6 +100,7 @@ class CombatCard:
                     pass
 
         else:
+            cards_len_before = len(await self.combat_handler.get_cards())
             await self.combat_handler.client.mouse_handler.click_window(
                 self._spell_window
             )
@@ -106,9 +109,55 @@ class CombatCard:
             if sleep_time is not None:
                 await asyncio.sleep(sleep_time)
 
-            await self.combat_handler.client.mouse_handler.click_window(
-                await target.get_health_text_window()
-            )
+            # The confirm-target click can silently miss -- e.g. a slower
+            # UI transition into "choose target" when several enemies are
+            # rendered at once (observed live in a 4-enemy mob fight) --
+            # leaving the card selected and the game waiting on the
+            # target-choice prompt forever. Verify the card actually left
+            # hand and retry just the target click (never re-click the
+            # spell window here, that would toggle its selection back off)
+            # a bounded number of times before giving up.
+            #
+            # Found live 2026-08-17 (multi-agent audit): unlike the
+            # multi-target branch above (which waits on confirm_window.
+            # is_visible() before clicking), this single-target branch never
+            # confirmed the target's health-text window had actually finished
+            # laying out for "choose target" mode before computing a click
+            # point on it. With more enemies rendered, that layout pass
+            # plausibly takes longer - clicking before it's ready can hit a
+            # stale/degenerate rectangle no amount of *retrying the same
+            # click* would fix, since the window just isn't visible yet.
+            visibility_wait = 0
+            while not await (await target.get_health_text_window()).is_visible():
+                visibility_wait += 1
+                if visibility_wait > 15:  # ~1.5s - bounded, then fall through to the retry loop below anyway
+                    break
+                await asyncio.sleep(0.1)
+
+            target_click_attempts = 0
+            while len(await self.combat_handler.get_cards()) >= cards_len_before:
+                target_click_attempts += 1
+                if target_click_attempts > 10:
+                    # Previously this just broke silently, so the caller
+                    # (try_execute_config's cast-loop) had no way to know the
+                    # click never registered - it would re-look-up the same
+                    # still-in-hand card via try_get_spell and retry the whole
+                    # cast from scratch, forever, since nothing about the
+                    # stuck state ever changes. Reported live (2026-08-17) as
+                    # Judgement/traps/Feint repeatedly "failing to select the
+                    # enemy" - this is why: not a targeting bug, a silently
+                    # exhausted retry with no signal back up the call chain.
+                    logger.debug(
+                        f"Client {self.combat_handler.client.title} - target click for "
+                        f"{await self.name()} never registered after {target_click_attempts} "
+                        f"attempts - giving up on this cast."
+                    )
+                    return False
+                await self.combat_handler.client.mouse_handler.click_window(
+                    await target.get_health_text_window()
+                )
+                await asyncio.sleep(0.2)
+            return True
 
     async def discard(self, *, sleep_time: Optional[float] = 1.0):
         """
@@ -214,6 +263,19 @@ class CombatCard:
         """
         graphical_spell = await self.wait_for_graphical_spell()
         return await graphical_spell.accuracy()
+
+    async def pip_cost(self) -> Optional[int]:
+        """
+        This card's pip cost (spell rank), or None if it doesn't have a
+        fixed one (X-pip spells scale with whatever pips are available).
+        """
+        graphical_spell = await self.wait_for_graphical_spell()
+        pip_cost = await graphical_spell.pip_cost()
+        if pip_cost is None:
+            return None
+        if await pip_cost.is_xpip_spell():
+            return None
+        return await pip_cost.spell_rank()
 
     async def is_castable(self) -> bool:
         """

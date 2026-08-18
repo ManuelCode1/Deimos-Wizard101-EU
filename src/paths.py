@@ -26,6 +26,13 @@ play_button_path = ['WorldView', 'mainWindow', 'btnPlay']
 # Dungeon Entry Paths
 dungeon_warning_path = ['MessageBoxModalWindow', 'messageBoxBG', 'messageBoxLayout', 'AdjustmentWindow', 'Layout', 'centerButton']
 
+# Generic modal confirmation box (root window shared by dungeon_warning_path,
+# friend_is_busy_and_dungeon_reset_path, exit_dungeon_path, etc.) - any popup
+# using this frame blocks teleport/movement even though is_free() didn't
+# check for it. Reported live 2026-08-18: auto-quest kept re-teleporting
+# uselessly against a modal the user had to dismiss by hand.
+generic_modal_box_path = ['MessageBoxModalWindow']
+
 # Dialogue Paths
 advance_dialog_path = ['WorldView', 'wndDialogMain', 'btnRight']
 decline_quest_path = ['WorldView', 'wndDialogMain', 'btnLeft']

@@ -174,6 +174,10 @@ async def go_to_new_world(p, destinationWorld, open_window: bool = True):
                             currentPage = pageCount.split('/', 1)[0]
 
 async def new_portals_cycle( client: Client, location: str):
+        if not location:
+            logger.debug(f'Client {client.title} - new_portals_cycle: called with empty/None location, nothing to select - aborting.')
+            return
+
         option_window = await client.root_window.get_windows_with_name("optionWindow")
         assert len(option_window) == 1, str(option_window)
         for child in await option_window[0].children():
@@ -185,6 +189,7 @@ async def new_portals_cycle( client: Client, location: str):
                 break
 
         spiralGateName = location
+        logger.debug(f'Client {client.title} - new_portals_cycle: looking for "{spiralGateName}" across {maxPage} page(s), starting on page {currentPage}')
 
         isChildFound = False
 
@@ -193,6 +198,7 @@ async def new_portals_cycle( client: Client, location: str):
                 if await child.name() in ['opt0', 'opt1', 'opt2', 'opt3']:
                     name = await read_control_checkbox_text(child)
                     if name.lower() == spiralGateName.lower():
+                        logger.debug(f'Client {client.title} - new_portals_cycle: found "{name}" on page {currentPage}, clicking and confirming teleport')
                         async with client.mouse_handler:
                             await client.mouse_handler.click_window_with_name(await child.name())
                             await asyncio.sleep(.4)
@@ -216,6 +222,11 @@ async def new_portals_cycle( client: Client, location: str):
                             pageCount = await child.maybe_text()
                             pageCount = pageCount[8:-9]
                             currentPage = pageCount.split('/', 1)[0]
+                if currentPage == previousPage:
+                    logger.debug(f'Client {client.title} - new_portals_cycle: page did not advance after 30 rightButton clicks - stuck on page {currentPage}, aborting page turn attempt for this round.')
+
+        if not isChildFound:
+            logger.debug(f'Client {client.title} - new_portals_cycle: "{spiralGateName}" not found after scanning all {maxPage} page(s) - menu left open, will retry next iteration.')
 
 async def generate_tfc(client: Client):
     async with client.mouse_handler:
@@ -373,12 +384,22 @@ async def spiral_door(client: Client, open_window: bool = True, cycles: int = 0,
 
 async def navigate_to_ravenwood(client: Client):
     # navigates to commons from anywhere in the game
+    #
+    # Was using the bare wait_for_zone_change() (no timeout at all, hangs
+    # forever if the zone never actually changes) at every step here.
+    # safe_wait_for_zone_change() already exists in this file and is used
+    # elsewhere (questing.py, auto_pet.py) - it has a real timeout (default
+    # 10s) and, more importantly, its exit condition is zone_name() equality
+    # rather than is_loading(), so it isn't fooled by the suspected
+    # is_loading()/"PageFlip" false-positive that caused the live hang
+    # reported 2026-08-18 ("arriva a casa e si è bloccato", confirmed via the
+    # log going silent mid wait_for_zone_change). Swapped throughout.
     current_zone = await client.zone_name()
 
     await client.send_key(Keycode.HOME, 0.1)
     await client.send_key(Keycode.HOME, 0.1)
 
-    await wait_for_zone_change(client, current_zone=current_zone)
+    await safe_wait_for_zone_change(client, name=current_zone)
     await asyncio.sleep(3)
     use_spiral_door = False
     bartleby_navigation = True
@@ -389,7 +410,7 @@ async def navigate_to_ravenwood(client: Client):
             await client.goto(70.15016174316406, 9.419374465942383)
             while not await client.is_loading():
                 await client.send_key(Keycode.S, 0.1)
-            await wait_for_zone_change(client, current_zone=current_zone)
+            await safe_wait_for_zone_change(client, name=current_zone)
             await asyncio.sleep(3)
             bartleby_navigation = False
 
@@ -397,7 +418,7 @@ async def navigate_to_ravenwood(client: Client):
         case "Housing_AR_Dormroom/Interior":
             while not await client.is_loading():
                 await client.send_key(Keycode.S, 0.1)
-            await wait_for_zone_change(client, current_zone=current_zone)
+            await safe_wait_for_zone_change(client, name=current_zone)
             await asyncio.sleep(3)
             await client.teleport(XYZ(x=-19.1153507232666, y=-6312.8994140625, z=-2.00579833984375))
             await client.send_key(Keycode.D, 0.1)
@@ -421,27 +442,55 @@ async def navigate_to_ravenwood(client: Client):
         current_zone = await client.zone_name()
         await asyncio.sleep(0.25)
         await client.teleport(XYZ(x=-15.123456001281738, y=-3244.67529296875, z=244.01925659179688))
-        await wait_for_zone_change(client, current_zone=current_zone)
+        await safe_wait_for_zone_change(client, name=current_zone)
 
 
 async def navigate_to_commons_from_ravenwood(client: Client):
-    # teleport to ravenwood exit
+    # teleport to ravenwood exit - see navigate_to_ravenwood()'s comment on
+    # why safe_wait_for_zone_change() replaced the bare wait_for_zone_change().
     current_zone = await client.zone_name()
     await asyncio.sleep(1)
     await client.teleport(XYZ(x=-0.7323388457298279, y=-2200.223388671875, z=-155.97055053710938))
-    await wait_for_zone_change(client, current_zone=current_zone)
+    await safe_wait_for_zone_change(client, name=current_zone)
     await asyncio.sleep(1)
 
 
 async def navigate_to_potions(client: Client):
     hilda = XYZ(-4398.70654296875, 1016.1954345703125, 229.00079345703125)
+    # Known-safe, known-walkable point in Commons (navigate_to_commons_from_ravenwood's
+    # own teleport target) - open ground, never against a wall/door.
+    commons_x, commons_y = -0.7323388457298279, -2200.223388671875
      # make sure client is not loading
     while await client.is_loading():
         await asyncio.sleep(0.1)
     #Teleports to Hilda if not already in range
+    # The hardcoded hilda XYZ can land just outside actual NPC range (e.g.
+    # against the shop wall/door rather than through it) - retrying the exact
+    # same teleport forever then just sits there. Reported live (2026-08-18):
+    # "gli basta che fa 10 passi indietro" - walking backward a short distance
+    # nudges off whatever's blocking the direct teleport before the next
+    # attempt, same recovery pattern already used in navigate_to_ravenwood.
+    attempts = 0
     while not await client.is_in_npc_range():
+        if attempts > 0:
+            # Two earlier fix attempts (blind S-key hold, 10 taps then 3-6s
+            # continuous) both failed the same way - reported live
+            # (2026-08-18): "si fa 1 passettino indietro e basta" (just one
+            # tiny step back, regardless of how many seconds requested).
+            # Root cause: holding S walks backward relative to whatever
+            # direction the character happens to be facing after the failed
+            # teleport - if that's sideways into a wall/door frame instead
+            # of away from it, movement collides and stops almost
+            # immediately no matter how long the key is held. client.goto()
+            # (used elsewhere in this codebase, e.g. Client.goto() itself)
+            # sets yaw explicitly toward a real target before moving, so
+            # reuse that instead of a blind, facing-dependent key-hold -
+            # walk toward Commons' own known-open teleport point.
+            logger.debug(f'Client {client.title} - not in Hilda\'s NPC range after {attempts} teleport attempts, walking back toward Commons ({commons_x}, {commons_y}) before retrying.')
+            await client.goto(commons_x, commons_y)
         await client.teleport(hilda)
         await asyncio.sleep(2)
+        attempts += 1
     # Teleport to hilda brewer
 
 
@@ -681,7 +730,7 @@ async def refill_potions(client: Client, mark: bool = False, recall: bool = True
                 
                 # Handles niche case scenario of teleport just being used before needing to buy potions such as teleporting out of a dungeon
                 recall_timer_window = await get_window_from_path(client.root_window, teleport_mark_recall_timer_path)
-                recall_timer = await recall_timer_window.maybe_text()
+                recall_timer = await recall_timer_window.maybe_text() if recall_timer_window else ""
 
                 if recall_timer != "":
                     logger.debug(f'Client {client.title} - Waiting out recall timer before going to buy potions.')
@@ -722,10 +771,35 @@ async def refill_potions(client: Client, mark: bool = False, recall: bool = True
                     else:
                         logger.debug(f'Client {client.title} - Mark state is valid (has_mark={still_has_mark})')
 
-        # Navigate to ravenwood
-        await navigate_to_ravenwood(client)
-        # Navigate to commons from ravenwood
-        await navigate_to_commons_from_ravenwood(client)
+        # Navigate to ravenwood, then commons - both go through
+        # wait_for_zone_change(), which has NO timeout by design (some
+        # callers, e.g. team-up, genuinely need to wait forever). If the
+        # recall/teleport that's supposed to trigger the zone change
+        # silently doesn't (e.g. the HOME recall press didn't register),
+        # this used to hang the whole coroutine indefinitely with only the
+        # single "Awaiting loading" log line and no further output ever -
+        # indistinguishable from a genuine crash. Reported live 2026-08-18:
+        # "arriva a casa e si è bloccato" (froze partway home), confirmed via
+        # the log going completely silent mid wait_for_zone_change. Bound
+        # the whole ravenwood+commons leg and retry from the top (re-pressing
+        # HOME is safe to repeat) instead of hanging forever.
+        # navigate_to_ravenwood/commons now use safe_wait_for_zone_change()
+        # internally (own ~10s timeout, raises LoadingScreenNotFound /
+        # FriendBusyOrInstanceClosed rather than hanging) - this outer
+        # wait_for+retry is a second line of defense for anything else in
+        # those functions that could still block unboundedly (e.g. the
+        # spiral-door-visibility wait loop), not the primary fix anymore.
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                await asyncio.wait_for(navigate_to_ravenwood(client), timeout=45.0)
+                await asyncio.wait_for(navigate_to_commons_from_ravenwood(client), timeout=45.0)
+                break
+            except (asyncio.TimeoutError, LoadingScreenNotFound, FriendBusyOrInstanceClosed) as e:
+                logger.debug(f'Client {client.title} - refill_potions: navigate_to_ravenwood/commons failed on attempt {attempt}/{max_attempts} ({type(e).__name__}), retrying.')
+                if attempt == max_attempts:
+                    logger.debug(f'Client {client.title} - refill_potions: giving up after {max_attempts} attempts, potions not refilled this round.')
+                    return
         # Navigate to hilda brewer
         await navigate_to_potions(client)
         # Buy potions
@@ -793,8 +867,16 @@ async def logout_and_in(client: Client):
 
 
 async def is_free(client: Client):
-    # Returns True if not in combat, loading screen, or in dialogue.
-    return not any([await client.is_loading(), await client.in_battle(), await is_visible_by_path(client, advance_dialog_path)])
+    # Returns True if not in combat, loading screen, in dialogue, blocked by
+    # a modal confirmation popup (dungeon warning, friend-busy prompt, etc.),
+    # or a spiral door's world-selection menu (lists destinations like
+    # Zanadu, Fantasia) - none of the last two were checked here previously,
+    # so auto-quest kept re-teleporting uselessly against a menu it never
+    # noticed was open (reported live 2026-08-18, user had to dismiss it by
+    # hand). auto_quest_solo() now actively handles the spiral door case
+    # (src/questing.py); this just stops every OTHER loop from acting blind
+    # while either kind of popup is up.
+    return not any([await client.is_loading(), await client.in_battle(), await is_visible_by_path(client, advance_dialog_path), await is_visible_by_path(client, generic_modal_box_path), await is_visible_by_path(client, spiral_door_world_path)])
 
 
 async def get_quest_name(client: Client):
@@ -874,9 +956,24 @@ async def is_popup_title_relevant(client: Client, quest_info: str = None) -> boo
 
 
 async def spiral_door_with_quest(client: Client):
+    # Blind fallback: clicks teleportButton on whatever's already selected in
+    # the door menu, without picking a destination first. If nothing is
+    # pre-selected, the button can be a no-op and this loop had no exit
+    # condition other than the menu actually closing - previously silent and
+    # unbounded, making a stuck menu indistinguishable from a hung process.
+    # Reported live 2026-08-18: auto-quest appeared to stop working entirely.
+    click_count = 0
+    max_clicks = 40  # 40 * 0.25s = 10s of clicking before giving up loudly
     while await is_visible_by_path(client, spiral_door_teleport_path):
+        click_count += 1
+        if click_count > max_clicks:
+            logger.debug(f'Client {client.title} - spiral_door_with_quest: teleportButton still visible after {max_clicks} clicks ({max_clicks * 0.25}s) - menu is not closing, likely no destination selected. Giving up for this iteration.')
+            return
         await click_window_by_path(client, spiral_door_teleport_path, True)
         await asyncio.sleep(0.25)
+
+    if click_count > 0:
+        logger.debug(f'Client {client.title} - spiral_door_with_quest: menu closed after {click_count} click(s)')
 
     while await client.is_loading():
         await asyncio.sleep(0.1)
@@ -1282,12 +1379,18 @@ async def try_task_coro(coro: Coroutine, clients: List[Client], deactive_mousele
             await asyncio.gather(*[attempt_deactivate_dance_hook(p) for p in clients])
             return
 
-        except (wizwalker.errors.MemoryInvalidated, wizwalker.errors.ExceptionalTimeout):
+        except (wizwalker.errors.MemoryInvalidated, wizwalker.errors.ExceptionalTimeout) as e:
+            # These two types were retried silently with no detail on where/why -
+            # made repeat navigation stalls (2026-08-18) impossible to diagnose
+            # since every occurrence just showed "encountered a memory error"
+            # with no traceback. Logging the exception itself (not a full
+            # traceback, to keep this path cheap for the common/expected case)
+            # costs nothing and gives the next investigation a real starting point.
             if attempt < max_retries:
-                logger.debug(f'Task {task_coro} encountered a memory error, retrying ({attempt + 1}/{max_retries})...')
+                logger.debug(f'Task {task_coro} encountered a memory error ({type(e).__name__}: {e}), retrying ({attempt + 1}/{max_retries})...')
                 await asyncio.sleep(1)
             else:
-                logger.error(f'Task {task_coro} exceeded max retries ({max_retries}), giving up.')
+                logger.error(f'Task {task_coro} exceeded max retries ({max_retries}), giving up. Last error: {type(e).__name__}: {e}')
 
         except Exception as e:
             logger.error(f'Task {task_coro} crashed with an unhandled error:')

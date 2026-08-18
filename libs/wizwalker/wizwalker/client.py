@@ -5,6 +5,7 @@ from functools import cached_property, partial
 from typing import Callable, List, Optional
 
 import pymem
+from loguru import logger
 
 from . import (
     CacheHandler,
@@ -550,11 +551,31 @@ class Client:
             if not wait_on_inuse:
                 raise ValueError("Tried to teleport while should update bool is set")
 
-            await maybe_wait_for_value_with_timeout(
-                self._teleport_helper.should_update,
-                value=False,
-                timeout=wait_on_inuse_timeout,
-            )
+            try:
+                await maybe_wait_for_value_with_timeout(
+                    self._teleport_helper.should_update,
+                    value=False,
+                    timeout=wait_on_inuse_timeout,
+                )
+            except ExceptionalTimeout:
+                # A prior teleport's should_update flag never got cleared -
+                # the only code that clears it on timeout is the recovery
+                # block below (after purge_on_after_unuser_fixer_timeout),
+                # but that block never runs if we bail out here first. Once
+                # stuck, every subsequent call hits this exact same timeout
+                # forever (confirmed live 2026-08-18: questing_loop retried
+                # 10/10 times with the identical error, position never
+                # changing, until try_task_coro gave up) - there is no
+                # in-flight teleport to preserve here (we haven't written a
+                # new target yet), so it's safe to just force the stale
+                # flag off and proceed with this teleport instead of
+                # propagating and leaving the client permanently stuck.
+                logger.debug(
+                    f"Client {self.title} - should_update was stuck true from a "
+                    f"prior teleport that was never consumed - forcing it off "
+                    f"and proceeding."
+                )
+                await self._teleport_helper.write_should_update(False)
 
         jes = await self._get_je_instruction_forward_backwards()
 
@@ -566,6 +587,7 @@ class Client:
             await self.hook_handler.write_bytes(je, b"\x90" * 6)
 
         if purge_on_after_unuser_fixer:
+            timed_out = False
             try:
                 await maybe_wait_for_value_with_timeout(
                     self._teleport_helper.should_update,
@@ -573,10 +595,38 @@ class Client:
                     timeout=purge_on_after_unuser_fixer_timeout,
                 )
             except ExceptionalTimeout:
-                movement_teleport_hook = self.hook_handler._get_hook_by_type(MovementTeleportHook)
-                for je, old_bytes in zip(jes, movement_teleport_hook._old_jes_bytes):
-                    await self.hook_handler.write_bytes(je, old_bytes)
+                # The game never cleared should_update within the timeout -
+                # meaning it never actually consumed this teleport request at
+                # all (position write was made, but nothing downstream acted
+                # on it). Previously this failure was invisible: no exception
+                # propagates past this method, the caller just silently gets
+                # a no-op teleport. Logged here (2026-08-17) while chasing a
+                # stuck-navigation case where repeated teleports to
+                # increasing Z had zero effect on position, not even briefly.
+                timed_out = True
+                logger.debug(
+                    f"Client {self.title} - teleport to object 0x{object_address:X} at {xyz} "
+                    f"never consumed by the game (should_update stuck) - reverting and forcing it off."
+                )
 
+            # Restore the je bytes unconditionally, not just on timeout
+            # (2026-08-18 fix). They were only ever being reverted on the
+            # exceptional path - once should_update starts clearing quickly
+            # (e.g. after the wait_on_inuse recovery above kicks in and
+            # unsticks it), every teleport call takes the non-timeout branch
+            # and the NOP patch from the *first* successful call was staying
+            # in place for the rest of the client's lifetime, since nothing
+            # ever re-patched it back. Confirmed live: after should_update
+            # stopped timing out, every subsequent teleport (including the
+            # Z-unstick spiral, 4/4 attempts) silently landed back at the
+            # exact starting position with zero movement and no error -
+            # consistent with these two instructions no longer doing what
+            # they're meant to for however long they're left patched.
+            movement_teleport_hook = self.hook_handler._get_hook_by_type(MovementTeleportHook)
+            for je, old_bytes in zip(jes, movement_teleport_hook._old_jes_bytes):
+                await self.hook_handler.write_bytes(je, old_bytes)
+
+            if timed_out:
                 await self._teleport_helper.write_should_update(False)
 
     async def enable_drops(self):

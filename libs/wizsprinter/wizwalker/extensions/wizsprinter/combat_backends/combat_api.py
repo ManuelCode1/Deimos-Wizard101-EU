@@ -18,6 +18,7 @@ class TargetType(Enum):
     type_select = auto()
     type_enemies = auto()
     type_allies = auto()
+    type_adds = auto()
 
 
 class SpellType(Enum):
@@ -230,6 +231,21 @@ class SwapSpec:
 
     def __repr__(self) -> str:
         return f"SwapSpec(hanging_type={self.hanging_type}, min_count={self.min_count})"
+
+
+class MaxPipSpec:
+    """Filter for candidate cards costing at most N pips. Lets a template
+    like `any<damage,max_pips(6)>` skip an expensive card (e.g. an 11-pip
+    finisher) rather than committing to it just because it's the only
+    matching card in hand - the priority fails and falls through to the
+    next line instead. Cards whose pip cost can't be read (X-pip spells)
+    are never rejected by this filter, since there's no fixed cost to
+    compare against."""
+    def __init__(self, max_pips: int):
+        self.max_pips = max_pips
+
+    def __repr__(self) -> str:
+        return f"MaxPipSpec(max_pips={self.max_pips})"
 
 
 class TemplateSpell(Spell):
