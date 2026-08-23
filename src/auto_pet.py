@@ -1,4 +1,5 @@
 import asyncio
+import struct as _struct
 import traceback
 from asyncio import CancelledError
 
@@ -37,19 +38,33 @@ async def nomnom(client: Client, ignore_pet_level_up: bool, only_play_dance_game
 
     while not finished_feeding:
         popup_title = await get_popup_title(client)
-        while not popup_title == 'Dance Game':
+        _last_logged_title = object()
+        _wait_iters = 0
+        while not popup_title == 'Just dance!':
+            if popup_title != _last_logged_title:
+                logger.debug(f'[PET-DBG] Client {client.title}: waiting for Dance Game popup, current popup_title={popup_title!r}')
+                _last_logged_title = popup_title
+            _wait_iters += 1
+            if _wait_iters % 40 == 0:
+                logger.debug(f'[PET-DBG] Client {client.title}: still waiting for Dance Game popup after {_wait_iters * 0.125:.1f}s, current popup_title={popup_title!r}')
             await asyncio.sleep(.125)
             popup_title = await get_popup_title(client)
+        logger.debug(f'[PET-DBG] Client {client.title}: Dance Game popup detected, pressing X to open feed window.')
 
         # wait for dance game popup, and click until the popup goes away and the pet window opens
+        _open_iters = 0
         while not await is_visible_by_path(client, pet_feed_window_visible_path):
-            while popup_title == 'Dance Game':
+            while popup_title == 'Just dance!':
                 await client.send_key(Keycode.X, 0.1)
                 popup_title = await get_popup_title(client)
                 await asyncio.sleep(.125)
             popup_title = await get_popup_title(client)
             await asyncio.sleep(.125)
+            _open_iters += 1
+            if _open_iters % 40 == 0:
+                logger.debug(f'[PET-DBG] Client {client.title}: still waiting for feed window to open after {_open_iters * 0.25:.1f}s, popup_title={popup_title!r}')
 
+        logger.debug(f'[PET-DBG] Client {client.title}: feed window opened.')
         client.feeding_pet_status = True
         # click until feeder opens
         # while await client.is_in_npc_range():
@@ -234,7 +249,7 @@ async def nomnom(client: Client, ignore_pet_level_up: bool, only_play_dance_game
     client.feeding_pet_status = False
 
     # wait for client or code to walk off the sigil
-    while await get_popup_title(client) == 'Dance Game':
+    while await get_popup_title(client) == 'Just dance!':
         await asyncio.sleep(.125)
 
 
@@ -246,14 +261,49 @@ async def dancedance(client: Client):
 
     action_window = await get_window_from_path(client.root_window, dance_game_action_textbox_path)
 
-    for _ in range(5):
-        while await action_window.maybe_text() == "<center>Go!":
+    # DanceGameMovesHook's pattern (src/dance_game_hook.py) is broken
+    # after a KingsIsle client patch (PatternFailed) - see
+    # .claude/rules/auto-pet-dance-hook-debug.md for the full
+    # re-derivation writeup. Fallback: read the move directly from
+    # PetGameDance's move-generation queue instead of relying on the
+    # hook. That queue's base pointer lives at PetGameDance+0x908 (write
+    # cursor at +0x910, capacity end at +0x918) - found by re-deriving
+    # the original hook's pattern via a narrower fuzzy scan and
+    # disassembling the function it lands in, which rolls a random move
+    # string and push_back()s `char - 0x61` ('a'-'d' -> 0-3) per
+    # character into this queue. The LAST/newest entry is the current
+    # round's target move.
+    pet_game_dance_path = dance_game_action_textbox_path[:3]
+    pet_game_dance_window = await get_window_from_path(client.root_window, pet_game_dance_path)
+
+    for round_index in range(5):
+        while await action_window.maybe_text() == "<center>Via!":
             await asyncio.sleep(0.125)
-        while await action_window.maybe_text() != "<center>Go!":
+        while await action_window.maybe_text() != "<center>Via!":
             await asyncio.sleep(0.125)
 
+        _current_move_key = None
+        if pet_game_dance_window:
+            try:
+                _queue_hdr = await pet_game_dance_window.read_bytes(pet_game_dance_window.base_address + 0x908, 16)
+                _queue_base, _queue_write = _struct.unpack('<QQ', _queue_hdr)
+                _num_entries = (_queue_write - _queue_base) // 4
+                if 0 < _num_entries <= 20:
+                    _queue_bytes = await pet_game_dance_window.read_bytes(_queue_base, _num_entries * 4)
+                    _last_value = _struct.unpack(f'<{_num_entries}i', _queue_bytes)[-1]
+                    if 0 <= _last_value < 4:
+                        _current_move_key = chr(0x61 + _last_value).translate(_dance_moves_transtable)
+                        logger.debug(f'Client {client.title}: round {round_index} inferred move key '
+                                     f'{_current_move_key!r} from PetGameDance move queue.')
+            except Exception as e:
+                logger.debug(f'Client {client.title}: failed reading dance move queue: {type(e).__name__}: {e}')
+
         await asyncio.sleep(1.5)
-        await post_keys(client, await client.hook_handler.read_current_dance_game_moves())
+        try:
+            await post_keys(client, await client.hook_handler.read_current_dance_game_moves())
+        except HookNotActive:
+            if _current_move_key:
+                await post_keys(client, _current_move_key)
     await asyncio.sleep(3)
 
 
